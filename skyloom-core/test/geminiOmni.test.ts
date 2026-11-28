@@ -37,16 +37,25 @@ describe('geminiOmniVideo', () => {
     expect(s.seen[0]).toMatchObject({ method: 'POST', url: '/v1beta/interactions', key: 'g-secret' });
     expect(s.seen[0]!.body).toEqual({
       background: false, store: false, stream: false,
-      response_format: { type: 'video', aspect_ratio: '9:16', resolution: '720p' },
-      model: 'gemini-omni-1.1-flash', input: 'a marble',
+      response_format: { type: 'video', aspect_ratio: '9:16', resolution: '720p', duration: '5s' },
+      model: 'gemini-omni-1.2-flash', input: 'a marble',
     });
     expect(s.seen[0]!.url).not.toContain('g-secret');
   });
   it('merges extraBody but never lets it replace model or input', async () => {
     const s = await serve(() => ({ status: 200, body: inline }));
     await mk(s.base, { extraBody: { response_format: { type: 'video', resolution: '360p' }, model: 'evil', input: 'evil' } }).run(video, new AbortController().signal);
-    expect(s.seen[0]!.body.response_format).toEqual({ type: 'video', resolution: '360p' });
-    expect(s.seen[0]!.body).toMatchObject({ model: 'gemini-omni-1.1-flash', input: 'a marble' });
+    expect(s.seen[0]!.body.response_format).toEqual({ type: 'video', aspect_ratio: '9:16', resolution: '360p', duration: '5s' });
+    expect(s.seen[0]!.body).toMatchObject({ model: 'gemini-omni-1.2-flash', input: 'a marble' });
+  });
+  it('sends the requested duration as "Ns" and refuses lengths outside 3–15 s', async () => {
+    const s = await serve(() => ({ status: 200, body: inline }));
+    await mk(s.base).run({ ...video, durationSec: 15 }, new AbortController().signal);
+    expect(s.seen[0]!.body.response_format).toMatchObject({ duration: '15s' });
+    const err = await mk(s.base).run({ ...video, durationSec: 20 }, new AbortController().signal).catch((e) => e);
+    expect(err.retryable).toBe(false);
+    expect(err.message).toMatch(/3–15/);
+    expect(s.seen).toHaveLength(1);
   });
   it('sends delivery:uri by default, polls the file until ACTIVE, then downloads it with the key', async () => {
     const files: string[] = [];

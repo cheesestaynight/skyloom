@@ -2,29 +2,29 @@
 window.CONTENT = {
   brand: "Skyloom",
   features: [
-    { title: "Mô hình A: hình đẹp, có âm thanh", text: "Clip ngắn chất lượng cao kèm tiếng, hợp cho bán hàng, giáo dục và hoạt hình.",
-      bullets: ["Clip 8 giây có âm thanh", "Nâng lên 1080p", "Nhiều video song song trên mỗi tài khoản"], media: "Video minh hoạ mô hình A" },
-    { title: "Mô hình B: dài hơn, chạy đều", text: "Nhẹ máy, chạy đều hàng trăm clip mỗi ngày cho nội dung ngắn liên tục.",
-      bullets: ["Clip tới 30 giây", "Dọc 9:16 hoặc ngang 16:9", "Hàng trăm clip mỗi ngày"], media: "Video minh hoạ mô hình B" },
-    { title: "Tạo ảnh hàng loạt", text: "Mỗi dòng một mô tả, chạy cả danh sách một lượt, rồi biến ảnh thành khung đầu của video.",
-      bullets: ["Độ nét 1K và 2K", "Cả lô trong một lượt", "Từ ảnh sang video một chạm"], media: "Ảnh minh hoạ" },
-    { title: "Đa luồng, tốc độ cao", text: "Đưa cả kịch bản vào hàng đợi, Skyloom chia sợi cho nhiều tài khoản chạy cùng lúc.",
-      bullets: ["Tối đa 8 luồng, hoặc không giới hạn", "Tự xoay tài khoản khi hết lượt", "Tự thử lại khi gặp lỗi tạm"],
+    { title: "Video AI hàng loạt", text: "Mỗi dòng một ý tưởng, chạy cả danh sách một lượt, có báo giá trước và trần ngân sách.",
+      bullets: ["Tối đa 500 ý tưởng mỗi lô", "Kling, Wan và Gemini Omni", "Báo giá trước, trần ngân sách dừng đúng lúc"], media: "Video minh hoạ" },
+    { title: "Clip 3–15 giây, dọc hoặc ngang", text: "Clip ngắn chất lượng cao cho nội dung ngắn liên tục, chạy cả lô một lượt.",
+      bullets: ["Clip 3–15 giây", "Dọc 9:16 hoặc ngang 16:9", "Độ nét tới 1080p"], media: "Video minh hoạ" },
+    { title: "Tạo ảnh hàng loạt", text: "Mỗi dòng một mô tả, chạy cả danh sách một lượt.",
+      bullets: ["Độ nét 1K và 2K", "Cả lô trong một lượt", "Mỗi ảnh lưu kèm câu lệnh gốc"], media: "Ảnh minh hoạ" },
+    { title: "Tự thử lại và dự phòng", text: "Một clip lỗi không dừng cả lô: thử lại khi lỗi tạm, chuyển nhà cung cấp khác khi cần.",
+      bullets: ["Tự thử lại khi gặp lỗi tạm", "Tự chuyển nhà cung cấp khi lỗi", "Một clip lỗi không dừng cả lô"],
       queue: [["Sóng biển lúc hoàng hôn", "Đang render"], ["Mở hộp sản phẩm từ trên xuống", "Đang tải về"], ["Núi lúc bình minh, sương tan", "Đang render"], ["Phố cổ về đêm", "✓ Xong"]] }
   ],
   usecases: [
     { title: "Video giới thiệu sản phẩm", text: "Dựng nhanh nhiều biến thể cho mỗi sản phẩm để thử quảng cáo, giữ nhân vật và bối cảnh nhất quán.",
-      bullets: ["Nhiều biến thể để thử nghiệm", "Nhất quán nhân vật qua các phân đoạn", "Tăng số lượng video dễ dàng"], media: "Video dọc 9:16" },
-    { title: "Làm phim ngắn bằng AI", text: "Theo kịch bản riêng, nối nhiều clip thành chuỗi cảnh liền mạch và xuất ra một file.",
-      bullets: ["Nối clip thành một file", "Có tiếng, nâng 1080p trong ứng dụng", "Trình chỉnh sửa nhiều track"], media: "Video dọc 9:16" },
+      bullets: ["Nhiều biến thể để thử nghiệm", "Một ý tưởng một clip, dễ so sánh", "Tăng số lượng video dễ dàng"], media: "Video dọc 9:16" },
+    { title: "Video theo kịch bản", text: "Viết kịch bản thành danh sách ý tưởng, mỗi cảnh một clip, chạy cả danh sách một lượt.",
+      bullets: ["Mỗi cảnh một clip", "Có tiếng với Gemini Omni, nâng 1080p", "Lịch sử lô lưu kèm câu lệnh gốc"], media: "Video dọc 9:16" },
     { title: "Nội dung ngắn cho mạng xã hội", text: "Đổ danh sách ý tưởng vào hàng đợi và để phần mềm chạy song song, kể cả qua đêm.",
-      bullets: ["Chạy cả danh sách một lượt", "Tự xoay tài khoản, tự thử lại", "Kho lưu kèm câu lệnh gốc để nhân bản mẫu hiệu quả"], media: "Video dọc 9:16" }
+      bullets: ["Chạy cả danh sách một lượt", "Tự thử lại khi lỗi, không dừng lô", "Kho lưu kèm câu lệnh gốc để nhân bản mẫu hiệu quả"], media: "Video dọc 9:16" }
   ],
   // ti: tỉ lệ thanh (0–100), chỉ để minh hoạ. Số liệu giá là GIỮ CHỖ, thay bằng số thật có nguồn.
   compare: [
     { name: "Nền tảng X", price: "3.000.000đ/tháng", note: "Trả theo credit, mua theo gói", ti: 100 },
     { name: "Nền tảng Y", price: "2.600.000đ/tháng", note: "Trả theo credit, mua theo gói", ti: 87 },
-    { name: "Skyloom", price: "299.000đ/tháng", note: "Trả theo phần mềm, số video không giới hạn", ti: 10, chinh: true }
+    { name: "Skyloom", price: "299.000đ/tháng", note: "Trả theo phần mềm; clip tính vào tài khoản của bạn", ti: 10, chinh: true }
   ],
   compareNote: "Số liệu so sánh chỉ minh hoạ. Hãy thay bằng số có nguồn và ngày tham chiếu trước khi đăng.",
   models: {
@@ -39,9 +39,9 @@ window.CONTENT = {
   ],
   plans: [
     { id: "pro", name: "Pro", price: { 1: 299, 6: 171, 12: 129 },
-      bullets: [[1, "Tối đa 8 luồng song song"], [1, "Tải video không watermark"], [1, "Chỉnh sửa, cắt ghép trong ứng dụng"], [1, "Cập nhật trong thời gian còn hạn"], [1, "Nâng video lên 1080p"], [0, "Công cụ phân tích video xu hướng"]] },
+      bullets: [[1, "Tối đa 500 ý tưởng mỗi lô"], [1, "Tải video không watermark"], [1, "Báo giá trước, trần ngân sách"], [1, "Cập nhật trong thời gian còn hạn"], [1, "Nâng video lên 1080p"], [0, "Công cụ phân tích video xu hướng"]] },
     { id: "unlimited", name: "Unlimited", hot: true, price: { 1: 499, 6: 285, 12: 215 },
-      bullets: [[1, "Không giới hạn luồng"], [1, "Mọi thứ của gói Pro"], [1, "Công cụ phân tích video xu hướng"], [1, "Tạo ảnh theo tổng hạn mức tài khoản"], [1, "Hỗ trợ ưu tiên"], [1, "Nhận yêu cầu tính năng riêng"]] }
+      bullets: [[1, "Không giới hạn số lô"], [1, "Mọi thứ của gói Pro"], [1, "Công cụ phân tích video xu hướng"], [1, "Tạo ảnh hàng loạt"], [1, "Hỗ trợ ưu tiên"], [1, "Nhận yêu cầu tính năng riêng"]] }
   ],
   comboOff: "20%",
   footer: {

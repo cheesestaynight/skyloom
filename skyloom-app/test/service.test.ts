@@ -211,7 +211,7 @@ describe('gemini omni video provider', () => {
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     expect((await s.saveProvider(omni())).ok).toBe(true);
-    expect(m.cfg[0]).toMatchObject({ baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-omni-1.1-flash' });
+    expect(m.cfg[0]).toMatchObject({ baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-omni-1.2-flash' });
     expect(JSON.stringify(m.cfg)).not.toContain('g-secret');
   });
 
@@ -241,6 +241,15 @@ describe('gemini omni video provider', () => {
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     await s.saveProvider(omni());
     expect(await s.estimate(req({ aspect: '1:1' }))).toMatchObject({ ok: false, error: expect.stringContaining('9:16') });
+  });
+
+  it('refuses a clip length Omni cannot make (3–15 s) when Omni is the only video provider', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config });
+    await s.saveProvider(omni());
+    expect(await s.estimate(req({ durationSec: 2 }))).toMatchObject({ ok: false, error: expect.stringContaining('3–15') });
+    expect(await s.run(req({ durationSec: 20 }))).toMatchObject({ error: expect.stringContaining('3–15') });
+    expect(await s.estimate(req({ durationSec: 8 }))).toMatchObject({ ok: true });
   });
 
   it('says so when a video arrives inline but there is nowhere to save it', async () => {

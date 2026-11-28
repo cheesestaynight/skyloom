@@ -29,7 +29,7 @@ const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const FAL_DEFAULT_URL = 'https://queue.fal.run';
 export const FAL_IMAGE_DEFAULT_MODEL = FLUX_SCHNELL.model;
 export const OMNI_DEFAULT_URL = 'https://generativelanguage.googleapis.com';
-export const OMNI_DEFAULT_MODEL = 'gemini-omni-1.1-flash';
+export const OMNI_DEFAULT_MODEL = 'gemini-omni-1.2-flash';
 
 /** Keys are only sent over https, except to a loopback address (local gateways, tests). */
 export function validateProvider(p: ProviderInput): string | undefined {
@@ -159,15 +159,21 @@ export class SkyloomService {
     const all = (await this.#o.config.load()).filter((c) => c.kind === 'fal-video' || c.kind === 'gemini-omni-video');
     // Google documents only 9:16 and 16:9 for Omni, so a 1:1 batch could never succeed with Omni alone.
     if (all.length > 0 && all.every((c) => c.kind === 'gemini-omni-video') && r.aspect === '1:1') return 'Gemini Omni chỉ hỗ trợ tỉ lệ 9:16 và 16:9.';
+    // Omni takes whole seconds from 3 to 15 (response_format.duration); a batch outside that fails every item.
+    const omni = all.some((c) => c.kind === 'gemini-omni-video');
+    const omniOk = omni && Number.isInteger(r.durationSec) && r.durationSec >= 3 && r.durationSec <= 15;
     const video = all.filter((c) => c.kind === 'fal-video');
-    if (video.length === 0) return undefined;
-    const ok = video.some((c) => {
+    if (video.length === 0) {
+      if (!omni) return undefined;
+      return omniOk ? undefined : `Độ dài ${r.durationSec} giây không được Gemini Omni hỗ trợ (Omni: 3–15 giây).`;
+    }
+    const ok = omniOk || video.some((c) => {
       const pr = c.preset ? falPreset(c.preset) : undefined;
       return !pr || (Number.isInteger(r.durationSec) && r.durationSec >= pr.seconds[0] && r.durationSec <= pr.seconds[1]);
     });
     if (ok) return undefined;
     const ranges = video.map((c) => falPreset(c.preset ?? '')).filter((x) => x !== undefined).map((x) => `${x.label}: ${x.seconds[0]}–${x.seconds[1]} giây`).join('; ');
-    return `Độ dài ${r.durationSec} giây không được nhà cung cấp video đã thêm hỗ trợ (${ranges}).`;
+    return `Độ dài ${r.durationSec} giây không được nhà cung cấp video đã thêm hỗ trợ (${ranges}${omni ? '; Gemini Omni: 3–15 giây' : ''}).`;
   }
 
   async estimate(r: BatchRequest): Promise<EstimateResult> {

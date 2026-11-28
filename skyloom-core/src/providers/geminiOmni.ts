@@ -9,7 +9,7 @@ export interface GeminiOmniConfig {
   label: string;
   /** The user's own Gemini API key. Sent in the `x-goog-api-key` header, never in the URL, so it cannot leak through logs or error text. */
   apiKey: string;
-  /** Default "gemini-omni-1.1-flash". */
+  /** Default "gemini-omni-1.2-flash". */
   model?: string;
   /** USD per second of video, from Google's pricing page. */
   usdPerSecond: number;
@@ -23,7 +23,7 @@ export interface GeminiOmniConfig {
    * with the key; Google recommends it for videos over 4 MB. "inline" returns base64 in the response (4 MB payload limit).
    */
   delivery?: 'uri' | 'inline';
-  /** Merged over the default request body (but never over `model` and `input`), e.g. `{ response_format: { resolution: "360p" } }`. */
+  /** Merged over the default request body (but never over `model` and `input`); `response_format` keys merge into the default format instead of replacing it, e.g. `{ response_format: { resolution: "360p" } }`. */
   extraBody?: Record<string, unknown>;
   pollIntervalMs?: number;
   sleep?: Sleep;
@@ -71,7 +71,7 @@ function decodeBase64(s: string): Uint8Array {
 export function geminiOmniVideo(c: GeminiOmniConfig): Provider {
   const f = c.fetch ?? fetch;
   const base = (c.baseUrl ?? 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
-  const model = c.model ?? 'gemini-omni-1.1-flash';
+  const model = c.model ?? 'gemini-omni-1.2-flash';
   const maxBytes = c.maxResponseBytes ?? 256 * 1024 ** 2;
   return {
     id: c.id,
@@ -85,6 +85,7 @@ export function geminiOmniVideo(c: GeminiOmniConfig): Provider {
     async run(call: Call, signal: AbortSignal): Promise<Output> {
       if (call.kind !== 'video') throw new ProviderError(`${c.id} only serves video.`, { retryable: false });
       if (!ASPECTS.has(call.aspect)) throw new ProviderError(`${c.id} supports only 9:16 and 16:9, got ${call.aspect}.`, { retryable: false });
+      if (!Number.isInteger(call.durationSec) || call.durationSec < 3 || call.durationSec > 15) throw new ProviderError(`${c.id} supports clip lengths of 3–15 whole seconds, got ${call.durationSec}.`, { retryable: false });
       const sig = AbortSignal.any([signal, AbortSignal.timeout(c.timeoutMs ?? 10 * 60_000)]);
       const delivery = c.delivery ?? 'uri';
       const headers = { 'content-type': 'application/json', 'x-goog-api-key': c.apiKey };
@@ -103,12 +104,15 @@ export function geminiOmniVideo(c: GeminiOmniConfig): Provider {
         return res;
       };
       // Synchronous, unstored generation is what Google's docs recommend for speed; we never edit a clip afterwards.
+      // `response_format` merges key-by-key, so an extraBody override (e.g. resolution) cannot silently drop
+      // the default type/aspect/duration the API needs.
+      const { response_format: extraFormat, ...restExtra } = (c.extraBody ?? {}) as { response_format?: Record<string, unknown> };
       const res = await http(`${base}/v1beta/interactions`, {
         method: 'POST',
         body: JSON.stringify({
           background: false, store: false, stream: false,
-          response_format: { type: 'video', aspect_ratio: call.aspect, resolution: call.resolution, ...(delivery === 'uri' ? { delivery: 'uri' } : {}) },
-          ...c.extraBody, model, input: call.prompt,
+          response_format: { type: 'video', aspect_ratio: call.aspect, resolution: call.resolution, duration: `${call.durationSec}s`, ...(delivery === 'uri' ? { delivery: 'uri' } : {}), ...(extraFormat ?? {}) },
+          ...restExtra, model, input: call.prompt,
         }),
       });
       const sameHost = (u: string) => { try { return new URL(u).origin === new URL(base).origin; } catch { return false; } };

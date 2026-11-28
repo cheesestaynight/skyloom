@@ -1,0 +1,33 @@
+# Deploy the static landing page in `landing/` to GitHub Pages.
+# The site goes live at https://innovatorslabsky.github.io/skyloom/
+# (og:image points at the brand asset in main, served from
+# raw.githubusercontent.com, because the Pages deploy cannot carry
+# binary files through the API push used for this branch.)
+# Pages must be enabled in the repo settings with Source: GitHub Actions.
+name: Deploy landing to GitHub Pages
+on:
+  push:
+    branches: [main]
+    paths: ['landing/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: landing
+      - id: deployment
+        uses: actions/deploy-pages@v4

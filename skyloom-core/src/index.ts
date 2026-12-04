@@ -20,3 +20,5 @@ export { geminiOmniVideo, findVideo } from './providers/geminiOmni.ts';
 export type { GeminiOmniConfig } from './providers/geminiOmni.ts';
 export { falImage, findImage, FLUX_SCHNELL } from './providers/falImage.ts';
 export type { FalImageConfig } from './providers/falImage.ts';
+export { falNanoBanana, NANO_BANANA, NANO_BANANA_PRO, MAX_REFERENCE_IMAGES, MAX_REFERENCE_BYTES, nanoAspectRatio, validateReferenceImages } from './providers/falNanoBanana.ts';
+export type { FalNanoBananaConfig } from './providers/falNanoBanana.ts';

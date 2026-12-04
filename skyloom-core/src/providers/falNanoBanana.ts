@@ -73,6 +73,30 @@ export function validateReferenceImages(images: unknown): string | undefined {
   return undefined;
 }
 
+/** A first frame for image-to-video is capped at 8 MB decoded: Veo's documented input cap (fal's Veo I2V page); Kling states none, so 8 MB is the common cap. */
+export const MAX_FIRST_FRAME_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Validate a fixed first frame before any paid call: a JPG/PNG/WEBP data URI of at most 8 MB decoded,
+ * or a public https URL (fal fetches it). fal accepts base64 data URIs for file inputs
+ * (its model pages' "Files" section), so a Library image read from disk travels as a data URI.
+ */
+export function validateFirstFrameImage(image: unknown): string | undefined {
+  if (typeof image !== 'string' || !image) return 'Khung hình đầu phải là một địa chỉ hoặc dữ liệu ảnh.';
+  const data = DATA_URI.exec(image);
+  if (data) {
+    const b64 = data[2]!;
+    const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+    if (Math.floor((b64.length * 3) / 4) - padding > MAX_FIRST_FRAME_BYTES) return 'Khung hình đầu tối đa 8 MB.';
+    return undefined;
+  }
+  if (image.startsWith('data:')) return 'Khung hình đầu dạng dữ liệu phải là JPG, PNG hoặc WEBP (data:image/jpeg|png|webp;base64,...).';
+  let u: URL;
+  try { u = new URL(image); } catch { return 'Khung hình đầu phải là địa chỉ https hoặc dữ liệu ảnh (data:image/...).'; }
+  if (u.protocol !== 'https:' || u.username || u.password) return 'Khung hình đầu từ địa chỉ web phải dùng https và không chứa tài khoản/mật khẩu.';
+  return undefined;
+}
+
 /** fal's aspect ratios for Nano Banana (plus `auto`, which the app never sends). */
 const ASPECT_RATIOS = ['21:9', '16:9', '3:2', '4:3', '5:4', '1:1', '4:5', '3:4', '2:3', '9:16'] as const;
 

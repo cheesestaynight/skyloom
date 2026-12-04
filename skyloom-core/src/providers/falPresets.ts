@@ -3,7 +3,8 @@ import type { Aspect, VideoCall } from '../types.ts';
 
 /**
  * Per-model request shapes for fal video endpoints, taken from each model's own machine-readable page
- * (https://fal.ai/models/<id>/llms.txt and its OpenAPI schema) on 2026-10-17, Veo 3.1 re-checked 2026-12-04.
+ * (https://fal.ai/models/<id>/llms.txt and its OpenAPI schema) on 2026-10-17, Veo 3.1 re-checked 2026-12-04,
+ * image-to-video endpoints checked 2026-12-04 (Kling v3 Standard I2V, Veo 3.1 Standard/Fast/Lite I2V).
  * Parameter names, types and prices differ per model, so each preset says how to build that model's body.
  * Nothing here has been run against the live service with a real key.
  */
@@ -38,6 +39,12 @@ export interface FalPreset {
   resolutions?: readonly ('720p' | '1080p' | '4k')[];
   /** The endpoint takes no image input (text-to-video only); a call carrying one fails locally instead of sending a bad field. */
   textToVideoOnly?: boolean;
+  /** The endpoint takes only image-to-video; a call without a first frame fails locally. */
+  imageToVideoOnly?: boolean;
+  /** Request field carrying the first frame. Default `image_url`; Kling I2V uses `start_image_url`. */
+  imageField?: string;
+  /** Send an `aspect_ratio` field. Default true; Kling I2V has no such parameter (the aspect comes from the image). */
+  aspectRatio?: boolean;
   source: string;
 }
 
@@ -50,6 +57,16 @@ export const FAL_PRESETS: readonly FalPreset[] = [
     source: 'https://fal.ai/models/fal-ai/kling-video/v3/standard/text-to-video/llms.txt',
   },
   {
+    id: 'kling-v3-standard-i2v', label: 'Kling v3 Standard (image-to-video)', model: 'fal-ai/kling-video/v3/standard/image-to-video',
+    // Separate endpoint from T2V (checked 2026-12-04): the first frame goes in `start_image_url` (there is no
+    // `image_url`, `aspect_ratio` or `resolution` field — the aspect comes from the image). Durations 3–15 s
+    // and prices ($0.084/s silent, $0.126/s audio) match T2V. Audio defaults to OFF in our body, as for T2V.
+    seconds: [3, 15], durationType: 'string', resolution: false, maxPrompt: 2500,
+    fields: { generate_audio: false }, usdPerSecond: { default: { audio: 0.126, silent: 0.084 } }, priceAssumes: {},
+    imageToVideoOnly: true, imageField: 'start_image_url', aspectRatio: false,
+    source: 'https://fal.ai/models/fal-ai/kling-video/v3/standard/image-to-video/llms.txt',
+  },
+  {
     id: 'wan-v2.7', label: 'Wan 2.7', model: 'fal-ai/wan/v2.7/text-to-video',
     seconds: [2, 15], durationType: 'number', resolution: true, maxPrompt: 5000,
     fields: {}, usdPerSecond: { '720p': 0.1, '1080p': 0.15 }, priceAssumes: {},
@@ -58,7 +75,8 @@ export const FAL_PRESETS: readonly FalPreset[] = [
   {
     id: 'veo-3.1-lite', label: 'Veo 3.1 Lite', model: 'fal-ai/veo3.1/lite',
     // fal's Lite page (re-checked 2026-12-04): durations 4/6/8 s only, 720p/1080p only (no 4K), 16:9/9:16 only, audio on by default.
-    // Lite prices are NOT on fal's own pages (its FAQ omits them); $0.05/$0.03 (720p) and $0.08/$0.05 (1080p) come from secondary sources — confirm against real fal billing in live verification.
+    // The T2V page still omits prices, but fal's own Lite IMAGE-TO-VIDEO page (checked 2026-12-04) lists the same
+    // table — $0.05/$0.03 (720p) and $0.08/$0.05 (1080p) — so these are fal-listed now, not secondary-source.
     // fal lists no prompt limit for Veo; 20000 comes from a secondary source (Versely, citing the fal schema) — do not lower without a fal source.
     seconds: [4, 8], durations: [4, 6, 8], durationType: 'string-s', resolution: true, maxPrompt: 20000,
     fields: { generate_audio: true }, usdPerSecond: { '720p': { audio: 0.05, silent: 0.03 }, '1080p': { audio: 0.08, silent: 0.05 } }, priceAssumes: {},
@@ -83,6 +101,34 @@ export const FAL_PRESETS: readonly FalPreset[] = [
     fields: { generate_audio: true }, usdPerSecond: { '720p': { audio: 0.4, silent: 0.2 }, '1080p': { audio: 0.4, silent: 0.2 } }, priceAssumes: {},
     aspects: ['16:9', '9:16'], resolutions: ['720p', '1080p', '4k'], textToVideoOnly: true,
     source: 'https://fal.ai/models/fal-ai/veo3.1/api',
+  },
+  {
+    id: 'veo-3.1-lite-i2v', label: 'Veo 3.1 Lite (image-to-video)', model: 'fal-ai/veo3.1/lite/image-to-video',
+    // Separate endpoint from T2V (checked 2026-12-04): same durations 4/6/8 s, 720p/1080p only, 16:9/9:16 only,
+    // audio on by default, and the same prices — listed on fal's own I2V page this time, which also confirms the T2V table.
+    seconds: [4, 8], durations: [4, 6, 8], durationType: 'string-s', resolution: true, maxPrompt: 20000,
+    fields: { generate_audio: true }, usdPerSecond: { '720p': { audio: 0.05, silent: 0.03 }, '1080p': { audio: 0.08, silent: 0.05 } }, priceAssumes: {},
+    aspects: ['16:9', '9:16'], resolutions: ['720p', '1080p'], imageToVideoOnly: true,
+    source: 'https://fal.ai/models/fal-ai/veo3.1/lite/image-to-video/llms.txt',
+  },
+  {
+    id: 'veo-3.1-fast-i2v', label: 'Veo 3.1 Fast (image-to-video)', model: 'fal-ai/veo3.1/fast/image-to-video',
+    // Separate endpoint from T2V (checked 2026-12-04): same durations 4/6/8 s, 720p/1080p/4k, 16:9/9:16 only,
+    // audio on by default, same prices as T2V Fast ($0.15/$0.10 at 720p/1080p; 4K unpriced here, as for T2V).
+    seconds: [4, 8], durations: [4, 6, 8], durationType: 'string-s', resolution: true, maxPrompt: 20000,
+    fields: { generate_audio: true }, usdPerSecond: { '720p': { audio: 0.15, silent: 0.1 }, '1080p': { audio: 0.15, silent: 0.1 } }, priceAssumes: {},
+    aspects: ['16:9', '9:16'], resolutions: ['720p', '1080p', '4k'], imageToVideoOnly: true,
+    source: 'https://fal.ai/models/fal-ai/veo3.1/fast/image-to-video/llms.txt',
+  },
+  {
+    id: 'veo-3.1-standard-i2v', label: 'Veo 3.1 Standard (image-to-video)', model: 'fal-ai/veo3.1/image-to-video',
+    // Separate endpoint from T2V (checked 2026-12-04): same durations 4/6/8 s, 720p/1080p/4k, 16:9/9:16 only,
+    // audio on by default, same prices as T2V Standard ($0.40/$0.20 at 720p/1080p; 4K unpriced here, as for T2V).
+    // Input images up to 8 MB (fal's I2V page); a chain still is a ~1 MB PNG, a Library frame is capped at 8 MB on read.
+    seconds: [4, 8], durations: [4, 6, 8], durationType: 'string-s', resolution: true, maxPrompt: 20000,
+    fields: { generate_audio: true }, usdPerSecond: { '720p': { audio: 0.4, silent: 0.2 }, '1080p': { audio: 0.4, silent: 0.2 } }, priceAssumes: {},
+    aspects: ['16:9', '9:16'], resolutions: ['720p', '1080p', '4k'], imageToVideoOnly: true,
+    source: 'https://fal.ai/models/fal-ai/veo3.1/image-to-video/llms.txt',
   },
 ];
 
@@ -119,6 +165,7 @@ export function presetUnservable(p: FalPreset, c: VideoCall): string | undefined
     return `${p.label} accepts ${p.seconds[0]}–${p.seconds[1]} whole seconds, got ${d}.`;
   }
   if (p.textToVideoOnly && c.imageUrl) return `${p.label} is text-to-video only; image-to-video arrives in step 3.`;
+  if (p.imageToVideoOnly && !c.imageUrl) return `${p.label} is image-to-video only; it needs a first frame.`;
   if (p.aspects && !p.aspects.includes(c.aspect)) return `${p.label} supports aspect ratios ${p.aspects.join(', ')}, got ${c.aspect}.`;
   if (p.resolutions && !p.resolutions.includes(c.resolution)) return `${p.label} supports resolutions ${p.resolutions.join(', ')}, got ${c.resolution}.`;
   if (c.prompt.length > p.maxPrompt) return `${p.label} accepts prompts up to ${p.maxPrompt} characters, got ${c.prompt.length}.`;
@@ -133,8 +180,8 @@ export function presetInput(p: FalPreset, c: VideoCall): Record<string, unknown>
     ...p.fields,
     prompt: c.prompt,
     duration: p.durationType === 'string' ? String(c.durationSec) : p.durationType === 'string-s' ? `${c.durationSec}s` : c.durationSec,
-    aspect_ratio: c.aspect,
+    ...(p.aspectRatio !== false ? { aspect_ratio: c.aspect } : {}),
     ...(p.resolution ? { resolution: c.resolution } : {}),
-    ...(c.imageUrl ? { image_url: c.imageUrl } : {}),
+    ...(c.imageUrl ? { [p.imageField ?? 'image_url']: c.imageUrl } : {}),
   };
 }

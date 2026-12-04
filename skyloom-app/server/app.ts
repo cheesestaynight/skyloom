@@ -5,11 +5,11 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { extname, join } from 'node:path';
 import { SkyloomService, validateBatch } from '../src/service.ts';
 import type { ServiceOptions } from '../src/service.ts';
-import type { AppInfo, BatchOutcome, BatchRequest, ProviderInput } from '../src/shared/api.ts';
+import type { AppInfo, BatchOutcome, BatchRequest, ProviderInput, QueueJob } from '../src/shared/api.ts';
 import { runToFolder } from '../electron/batchRun.ts';
 import type { DownloadOptions } from '../electron/download.ts';
 import { listHistory, readFirstFrame, RUN_ID } from '../electron/history.ts';
-import { encryptedKeyStore, jsonConfigStore } from '../electron/stores.ts';
+import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonQueueStore } from '../electron/stores.ts';
 import type { createAuth } from './auth.ts';
 import { createLimiter, parseCookies } from './auth.ts';
 import { aesCipher } from './crypto.ts';
@@ -43,16 +43,28 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
   const runsDir = join(o.dataDir, 'runs');
   const sse = new Set<ServerResponse>();
   const broadcast = (e: unknown) => { const line = `data: ${JSON.stringify(e)}\n\n`; for (const r of sse) r.write(line); };
+  let current: Current = { state: 'idle' };
   const service = new SkyloomService({
     keys: encryptedKeyStore(cfgDir, aesCipher(o.secret)),
     config: jsonConfigStore(cfgDir),
+    queue: jsonQueueStore(o.dataDir),
+    ledger: jsonLedgerStore(o.dataDir),
     firstFrameReader: (ref) => readFirstFrame(runsDir, ref),
     onEvent: broadcast,
+    // The queue worker runs each batch to its run folder; the wrapper also keeps
+    // /api/run/current (the page's live poll) in step with the worker.
+    runner: async (job: QueueJob, signal: AbortSignal) => {
+      current = { state: 'running', startedAt: Date.now() };
+      const out = await runToFolder(service, job.request, runsDir, o.download, { jobId: job.id, signal });
+      if ('error' in out) { current = { state: 'error', error: out.error }; return { ok: false, error: out.error }; }
+      const { dir: _dir, runId, ...outcome } = out;
+      current = { state: 'done', outcome: { ...outcome, outputDir: runId } };
+      return { ok: true, spentMicro: outcome.spentMicro, cancelled: outcome.cancelled, outputDir: runId, outcome: { ...outcome, outputDir: runId } };
+    },
     ...o.serviceOptions,
   });
   const ipLimiter = createLimiter(8);
   const globalLimiter = createLimiter(60); // blunts a spread-out guessing attempt that rotates client addresses
-  let current: Current = { state: 'idle' };
   let indexHtml: string | undefined;
 
   const clientId = (req: IncomingMessage): string => {
@@ -170,6 +182,8 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
       if (path === '/api/info') return json(req, res, 200, { mode: 'web', secureKeys: true } satisfies AppInfo);
       if (path === '/api/providers') return json(req, res, 200, await service.listProviders());
       if (path === '/api/history') return json(req, res, 200, await listHistory(runsDir));
+      if (path === '/api/queue') return json(req, res, 200, await service.listQueue());
+      if (path === '/api/spend') return json(req, res, 200, await service.spend());
       if (path === '/api/run/current') return json(req, res, 200, current);
       if (path === '/api/events') {
         if (sse.size >= 20) return json(req, res, 503, { error: 'Quá nhiều kết nối.' });
@@ -188,23 +202,20 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
       if (path === '/api/providers/remove') { const b = (await readJson(req)) as { id?: unknown }; await service.removeProvider(String(b.id ?? '')); return json(req, res, 200, { ok: true }); }
       if (path === '/api/estimate') return json(req, res, 200, await service.estimate((await readJson(req)) as BatchRequest));
       if (path === '/api/cancel') { await service.cancel(); return json(req, res, 200, { ok: true }); }
+      if (path === '/api/queue/cancel') {
+        const b = (await readJson(req)) as { id?: unknown };
+        const r = await service.cancelJob(String(b.id ?? ''));
+        if (!r.ok) return json(req, res, 404, { error: r.error });
+        return json(req, res, 200, { ok: true });
+      }
       if (path === '/api/run') {
         const r = (await readJson(req)) as BatchRequest;
         const bad = validateBatch(r);
         if (bad) return json(req, res, 400, { error: bad });
-        if (current.state === 'running') return json(req, res, 409, { error: 'Đang có một lô chạy. Hãy chờ hoặc huỷ trước.' });
-        current = { state: 'running', startedAt: Date.now() };
-        // Runs in the background: a batch outlives any single HTTP request, and the page polls /api/run/current.
-        void runToFolder(service, r, runsDir, o.download).then(
-          (out) => {
-            if ('error' in out) { current = { state: 'error', error: out.error }; return; }
-            // Never expose server paths: the page only needs the run id (for /media links) and the per-item results.
-            const { dir: _dir, runId, ...outcome } = out;
-            current = { state: 'done', outcome: { ...outcome, outputDir: runId } };
-          },
-          (e: unknown) => { console.error('batch failed:', (e as Error).message); current = { state: 'error', error: 'Lô chạy bị lỗi ngoài ý muốn.' }; },
-        );
-        return json(req, res, 202, { ok: true });
+        // Step 4: no more 409 — a batch that arrives while another runs waits FIFO in the durable queue.
+        const enq = await service.enqueue(r);
+        if (!enq.ok) return json(req, res, 400, { error: enq.error });
+        return json(req, res, 202, { ok: true, job: { id: enq.job.id, status: enq.job.status, position: enq.position } });
       }
     }
     return json(req, res, 404, { error: 'Không tìm thấy.' });

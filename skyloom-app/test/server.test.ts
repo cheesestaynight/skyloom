@@ -53,9 +53,13 @@ describe('auth gate', () => {
     const home = await get('/');
     expect(home.status).toBe(302);
     expect(home.headers.get('location')).toBe('/login');
-    for (const p of ['/api/info', '/api/providers', '/api/history', '/api/queue', '/api/spend', '/api/events', '/assets/a.js', '/media/x/videos/001.mp4']) expect((await get(p)).status, p).toBe(401);
+    for (const p of ['/api/info', '/api/providers', '/api/history', '/api/queue', '/api/spend', '/api/events', '/api/webhooks', '/api/pending', '/assets/a.js', '/media/x/videos/001.mp4']) expect((await get(p)).status, p).toBe(401);
     expect((await post('/api/run', {})).status).toBe(401);
     expect((await post('/api/draft', {})).status).toBe(401);
+    expect((await post('/api/webhooks/idea-to-video/rotate', {})).status).toBe(401);
+    expect((await post('/api/pending/p-2026-01-01T00-00-00-000Z-0000/approve', {})).status).toBe(401);
+    expect((await post('/api/pending/p-2026-01-01T00-00-00-000Z-0000/reject', {})).status).toBe(401);
+    expect((await fetch(base + '/webhook/idea-to-video', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(401); // public path, but still needs its token
     expect((await post('/api/queue/cancel', { id: 'q-2026-01-01T00-00-00-000Z-0000' })).status).toBe(401);
   });
 
@@ -255,5 +259,119 @@ describe('primitives', () => {
     expect(l.blocked('ip')).toBe(true);
     t = 1001;
     expect(l.blocked('ip')).toBe(false);
+  });
+});
+
+describe('webhooks + pending (step 6)', () => {
+  const hook = (path: string, token?: string, body: unknown = {}) => fetch(base + path, { method: 'POST', headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  async function tokens(cookie: string): Promise<Record<string, string>> {
+    const list = await (await get('/api/webhooks', cookie)).json() as Array<{ id: string; token: string }>;
+    expect(list).toHaveLength(4);
+    return Object.fromEntries(list.map((w) => [w.id, w.token]));
+  }
+  const pendingIds = async (cookie: string) => (await (await get('/api/pending', cookie)).json()) as Array<{ id: string }>;
+
+  it('trigger creates a quoted pending batch, never enqueues; approve runs it in demo mode', async () => {
+    await start();
+    const cookie = await login();
+    const tk = await tokens(cookie);
+    const r = await hook('/webhook/idea-to-video', tk['idea-to-video'], { ideas: ['a'] });
+    expect(r.status).toBe(202);
+    const body = await r.json() as { ok: boolean; pendingId: string; recipe: string; status: string; estimate: { ok: boolean; total: number } };
+    expect(body).toMatchObject({ ok: true, recipe: 'idea-to-video', status: 'awaiting-approval', estimate: { ok: true, total: 100_000 } });
+    expect(body.pendingId).toMatch(/^p-/);
+    expect(JSON.stringify(body)).not.toContain(tk['idea-to-video']); // the token is never in a webhook response
+    expect(await (await get('/api/queue', cookie)).json()).toEqual([]); // nothing enqueued by the trigger
+    const pending = await (await get('/api/pending', cookie)).json() as Array<{ id: string; recipeId: string; request: { ideas: string[] } }>;
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({ id: body.pendingId, recipeId: 'idea-to-video', request: { ideas: ['a'] } });
+    const approved = await post(`/api/pending/${body.pendingId}/approve`, {}, { cookie });
+    expect(approved.status).toBe(200);
+    expect(await approved.json()).toMatchObject({ ok: true, position: 1 });
+    expect(await pendingIds(cookie)).toEqual([]);
+    let jobs: Array<{ id: string; status: string; spentMicro: number }> = [];
+    for (let i = 0; i < 100; i++) { jobs = await (await get('/api/queue', cookie)).json(); if (jobs[0]?.status === 'done') break; await new Promise((r2) => setTimeout(r2, 50)); }
+    expect(jobs[0]?.status).toBe('done');
+    expect(jobs[0]?.spentMicro).toBe(100_000);
+    expect((await (await get('/api/spend', cookie)).json() as { spentToday: number }).spentToday).toBe(100_000);
+
+    // A rejected pending batch never reaches the queue.
+    const r2 = await hook('/webhook/idea-to-image', tk['idea-to-image'], { ideas: ['x'] });
+    expect(r2.status).toBe(202);
+    const id2 = ((await r2.json()) as { pendingId: string }).pendingId;
+    expect((await post(`/api/pending/${id2}/reject`, {}, { cookie })).status).toBe(200);
+    expect(await pendingIds(cookie)).toEqual([]);
+    expect((await (await get('/api/queue', cookie)).json() as unknown[]).length).toBe(1); // still only the approved job
+  });
+
+  it('rejects a missing, wrong or other-recipe token with 401 and never leaks the token', async () => {
+    await start();
+    const cookie = await login();
+    const tk = await tokens(cookie);
+    for (const bad of [undefined, '0'.repeat(32), tk['idea-to-image']]) {
+      const r = await hook('/webhook/idea-to-video', bad, { ideas: ['a'] });
+      expect(r.status).toBe(401);
+      expect(JSON.stringify(await r.json())).not.toContain(tk['idea-to-video']);
+    }
+    expect(await pendingIds(cookie)).toEqual([]);
+  });
+
+  it('unknown recipe 404s; bad bodies 400', async () => {
+    await start();
+    const cookie = await login();
+    const tk = await tokens(cookie);
+    expect((await hook('/webhook/no-such-recipe', tk['idea-to-video'], { ideas: ['a'] })).status).toBe(404);
+    const bad = async (path: string, body: unknown) => {
+      const r = await hook(path, tk[path.split('/')[2]!], body);
+      expect(r.status).toBe(400);
+      expect((await r.json() as { error: string }).error).toBeTruthy();
+    };
+    await bad('/webhook/idea-to-video', { ideas: [] });
+    await bad('/webhook/idea-to-video', { ideas: ['a'], typo: 1 });
+    await bad('/webhook/blog-post-5-clips', { ideas: ['a', 'b', 'c', 'd'] });
+    await bad('/webhook/product-photo-3-angles', { photoUrl: 'http://example.com/p.jpg' });
+    expect(await pendingIds(cookie)).toEqual([]);
+  });
+
+  it('rate-limits the 11th call in a minute with 429 + Retry-After', async () => {
+    await start();
+    const cookie = await login();
+    const tk = await tokens(cookie);
+    const statuses: number[] = [];
+    for (let i = 0; i < 11; i++) statuses.push((await hook('/webhook/idea-to-image', tk['idea-to-image'], { ideas: ['x'] })).status);
+    expect(statuses.slice(0, 10)).toEqual(Array(10).fill(202));
+    expect(statuses[10]).toBe(429);
+    const r = await hook('/webhook/idea-to-image', tk['idea-to-image'], { ideas: ['x'] });
+    expect(r.status).toBe(429);
+    expect(r.headers.get('retry-after')).toBe('60');
+    expect(await pendingIds(cookie)).toHaveLength(10); // the 10 accepted calls each made one pending batch
+  });
+
+  it('rotate replaces the token: old 401s, new works; unknown recipe 404s', async () => {
+    await start();
+    const cookie = await login();
+    const tk = await tokens(cookie);
+    const old = tk['idea-to-image']!;
+    const rotated = await (await post('/api/webhooks/idea-to-image/rotate', {}, { cookie })).json() as { ok: boolean; token: string };
+    expect(rotated.ok).toBe(true);
+    expect(rotated.token).toMatch(/^[0-9a-f]{32}$/);
+    expect(rotated.token).not.toBe(old);
+    expect((await hook('/webhook/idea-to-image', old, { ideas: ['x'] })).status).toBe(401);
+    expect((await hook('/webhook/idea-to-image', rotated.token, { ideas: ['x'] })).status).toBe(202);
+    expect((await post('/api/webhooks/no-such-recipe/rotate', {}, { cookie })).status).toBe(404);
+    expect((await post('/api/webhooks/idea-to-image/rotate', {})).status).toBe(401); // needs the session
+    const noHeader = await fetch(base + '/api/webhooks/idea-to-image/rotate', { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: '{}' });
+    expect(noHeader.status).toBe(403); // same CSRF header as the other state-changing /api/* routes
+  });
+
+  it('pending approve/reject of unknown ids 404, and need the CSRF header', async () => {
+    await start();
+    const cookie = await login();
+    const id = 'p-2026-01-01T00-00-00-000Z-0000';
+    expect((await post(`/api/pending/${id}/approve`, {}, { cookie })).status).toBe(404);
+    expect((await post(`/api/pending/${id}/reject`, {}, { cookie })).status).toBe(404);
+    const noHeader = await fetch(base + `/api/pending/${id}/approve`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: '{}' });
+    expect(noHeader.status).toBe(403);
+    expect((await get('/api/pending')).status).toBe(401);
   });
 });

@@ -1,9 +1,10 @@
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { encryptedKeyStore, jsonConfigStore } from '../electron/stores.ts';
+import { encryptedKeyStore, jsonConfigStore, jsonPendingStore } from '../electron/stores.ts';
 import type { Cipher } from '../electron/stores.ts';
+import type { PendingBatch } from '../src/shared/api.ts';
 
 let dir: string;
 afterEach(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
@@ -46,5 +47,25 @@ describe('jsonConfigStore', () => {
     expect((await s.load())[0]?.id).toBe('a');
     await import('node:fs/promises').then((fs) => fs.writeFile(join(dir, 'providers.json'), '{not json'));
     expect(await s.load()).toEqual([]);
+  });
+});
+
+describe('jsonPendingStore', () => {
+  it('round-trips and tolerates a missing or corrupt file', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'sky-'));
+    const s = jsonPendingStore(dir);
+    expect(await s.load()).toEqual([]);
+    const p: PendingBatch = {
+      id: 'p-2026-12-04T00-00-00-000Z-0000', recipeId: 'idea-to-video', recipeName: 'Ý tưởng → Video',
+      request: { ideas: ['a'], durationSec: 8, aspect: '9:16', resolution: '720p', expandWithText: false, budgetUsd: 5, strategy: 'cheapest' },
+      estimate: { ok: true, perItem: 100_000, total: 100_000, text: '1 cặp ảnh+video × $0.10 ≈ $0.10' },
+      createdAt: 1, source: 'webhook',
+    };
+    await s.save([p]);
+    expect(await s.load()).toEqual([p]);
+    await writeFile(join(dir, 'pending.json'), '{not json');
+    expect(await s.load()).toEqual([]);
+    await writeFile(join(dir, 'pending.json'), JSON.stringify([{ ...p, id: 'bogus' }]));
+    expect(await s.load()).toEqual([]); // a malformed entry is dropped, not loaded
   });
 });

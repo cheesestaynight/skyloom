@@ -1,5 +1,7 @@
 export * from './types.ts';
 export { Budget } from './budget.ts';
+export { DAILY_CAP_MICRO, MONTHLY_CAP_MICRO, SpendLedger, emptyLedgerData, memoryLedgerStore } from './ledger.ts';
+export type { LedgerData, LedgerStore, SpendEntry, SpendSummary } from './ledger.ts';
 export { Registry } from './registry.ts';
 export type { Strategy } from './registry.ts';
 export { JobQueue } from './queue.ts';

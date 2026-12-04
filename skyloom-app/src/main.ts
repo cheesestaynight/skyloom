@@ -3,7 +3,7 @@ import { MAX_IDEAS_FILE_BYTES, parseIdeasFile } from './ideas.ts';
 import type { QueueEvent } from 'skyloom-core';
 import { createDemoApi } from './demoApi.ts';
 import { createWebApi } from './webApi.ts';
-import type { BatchOutcome, BatchRequest, EstimateResult, ProviderInput, QueueJob, SkyloomApi } from './shared/api.ts';
+import type { BatchOutcome, BatchRequest, ChatDraft, DraftRequest, EstimateResult, ProviderInput, QueueJob, SkyloomApi } from './shared/api.ts';
 
 const webMode = document.querySelector('meta[name="skyloom-mode"]')?.getAttribute('content') === 'web'; // set by the web server
 const api: SkyloomApi = window.skyloom ?? (webMode ? createWebApi() : createDemoApi());
@@ -25,23 +25,40 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, 
 const field = (label: string, input: HTMLElement, hint?: string) => h('div', { class: 'fld' }, h('label', {}, label), input, ...(hint ? [h('div', { class: 'hint' }, hint)] : []));
 
 const root = document.getElementById('app')!;
-let tab: 'batch' | 'providers' | 'history' = 'batch';
+let tab: 'batch' | 'chat' | 'history' | 'providers' = 'batch';
 /** A Library image picked in History as the next batch's first frame: set by historyView, consumed by batchView. */
 let pendingFirstFrame: { runId: string; file: string; idea: string } | undefined;
 /** Queue poller for the batch tab: cleared when the tab is rebuilt or the page hides. */
 let queueTimer: ReturnType<typeof setInterval> | undefined;
+/** Chat tab state, in-memory only: past brief → draft exchanges, the draft on screen, and the brief text (kept across tab switches). */
+let chatLog: Array<{ brief: string; count: number; quote: string }> = [];
+let chatDraft: ChatDraft | undefined;
+let chatBriefText = '';
+
+/** Quote lines shared by the batch tab and the chat tab: the combined quote plus one line per video provider. */
+function estimateNodes(r: EstimateResult, req: BatchRequest): (Node | string)[] {
+  if (!r.ok) return [r.error];
+  const nodes: (Node | string)[] = [`${r.text}${r.total / 1e6 > req.budgetUsd ? ' — vượt ngân sách, các mục cuối sẽ bị bỏ qua.' : ''}`];
+  const unit = req.mode === 'chain' ? 'cặp ảnh+video' : 'clip';
+  for (const row of r.breakdown ?? []) {
+    nodes.push(h('div', {}, row.unavailable !== undefined
+      ? `${row.label}: — (${row.unavailable})`
+      : `${row.label}: ${usdText(row.perItem)}/${unit} (${req.durationSec}s × ${usdText(row.perSecond ?? 0)}/s${row.audio === true ? ', có tiếng' : row.audio === false ? ', không tiếng' : ''})`));
+  }
+  return nodes;
+}
 
 async function render(): Promise<void> {
   const info = await api.info();
-  const body = tab === 'batch' ? await batchView() : tab === 'history' ? await historyView(info.mode === 'demo') : await providersView(info.mode === 'demo' || info.secureKeys, info.mode === 'demo');
+  const body = tab === 'batch' ? await batchView() : tab === 'chat' ? await chatView() : tab === 'history' ? await historyView(info.mode === 'demo') : await providersView(info.mode === 'demo' || info.secureKeys, info.mode === 'demo');
   root.replaceChildren(
     h('div', { class: 'app' },
       h('header', { class: 'top' },
         h('span', { class: 'brand' }, h('img', { src: './logo-mark.svg', alt: '', class: 'brand-mark' }), 'Skyloom'),
         h('span', { class: `badge${info.mode === 'demo' ? ' warn' : ''}` }, info.mode === 'demo' ? 'Chạy thử' : info.mode === 'web' ? 'Web' : 'Máy tính'),
         h('nav', { class: 'tabs', role: 'tablist' },
-          ...(['batch', 'history', 'providers'] as const).map((t) =>
-            h('button', { role: 'tab', 'aria-selected': tab === t, onclick: () => { tab = t; void render(); } }, t === 'batch' ? 'Tạo lô' : t === 'history' ? 'Lịch sử' : 'Nhà cung cấp'))),
+          ...(['batch', 'chat', 'history', 'providers'] as const).map((t) =>
+            h('button', { role: 'tab', 'aria-selected': tab === t, onclick: () => { tab = t; void render(); } }, t === 'batch' ? 'Tạo lô' : t === 'chat' ? 'Trò chuyện' : t === 'history' ? 'Lịch sử' : 'Nhà cung cấp'))),
         ...(api.logout ? [h('button', { class: 'btn ghost', onclick: () => void api.logout!() }, 'Đăng xuất')] : [])),
       ...(info.note ? [h('div', { class: 'note' }, info.note)] : []),
       body));
@@ -182,16 +199,7 @@ async function batchView(): Promise<HTMLElement> {
   /** Main quote (cheapest servable provider) plus one line per registered video provider: its price and audio assumption, or why it cannot serve this batch. */
   function showEstimate(r: EstimateResult): void {
     estimateBox.className = `estimate${r.ok ? '' : ' err'}`;
-    estimateBox.replaceChildren();
-    if (!r.ok) { estimateBox.textContent = r.error; return; }
-    const req = request();
-    estimateBox.append(document.createTextNode(`${r.text}${r.total / 1e6 > req.budgetUsd ? ' — vượt ngân sách, các mục cuối sẽ bị bỏ qua.' : ''}`));
-    const unit = req.mode === 'chain' ? 'cặp ảnh+video' : 'clip';
-    for (const row of r.breakdown ?? []) {
-      estimateBox.append(h('div', {}, row.unavailable !== undefined
-        ? `${row.label}: — (${row.unavailable})`
-        : `${row.label}: ${usdText(row.perItem)}/${unit} (${req.durationSec}s × ${usdText(row.perSecond ?? 0)}/s${row.audio === true ? ', có tiếng' : row.audio === false ? ', không tiếng' : ''})`));
-    }
+    estimateBox.replaceChildren(...estimateNodes(r, request()));
   }
 
   estBtn.addEventListener('click', async () => { showEstimate(await api.estimate(request())); });
@@ -257,6 +265,102 @@ async function batchView(): Promise<HTMLElement> {
   mode.addEventListener('change', syncMode);
   syncMode();
   return view;
+}
+
+/**
+ * Chat batch composer (step 5): a thin front-end over the existing queue. The user types a
+ * brief, the LLM drafts ideas + the service quotes them, and only an explicit approval
+ * enqueues the draft — the LLM never runs anything by itself. Drafts and the chat log live
+ * in this page session only; an approved draft becomes a normal queued job (persisted in
+ * queue.json like any batch).
+ */
+async function chatView(): Promise<HTMLElement> {
+  const brief = h('textarea', { value: chatBriefText, placeholder: 'Mô tả lô bạn muốn, ví dụ:\n10 clip quảng cáo quán cà phê buổi sáng, quay cận cảnh, ấm áp', 'aria-label': 'Dàn ý cho lô' });
+  const count = h('input', { type: 'number', min: 1, max: 100, value: 5 });
+  const mode = h('select', {}, h('option', { value: 'video' }, 'Video'), h('option', { value: 'image' }, 'Ảnh'), h('option', { value: 'chain' }, 'Ảnh → Video'));
+  const dur = h('input', { type: 'number', min: 1, max: 120, value: 8 });
+  const durField = field('Độ dài (giây)', dur);
+  const aspect = h('select', {}, ...['9:16', '16:9', '1:1'].map((a) => h('option', { value: a }, a)));
+  const res = h('select', {}, h('option', { value: '720p' }, '720p'), h('option', { value: '1080p' }, '1080p'));
+  const resField = field('Độ nét', res);
+  const budget = h('input', { type: 'number', min: 0, step: 0.5, value: 1 });
+  const strategy = h('select', {}, h('option', { value: 'cheapest' }, 'Rẻ nhất trước'), h('option', { value: 'priority' }, 'Theo thứ tự nhà cung cấp'));
+  const expand = h('input', { type: 'checkbox' });
+  const msg = h('div', { class: 'msg', 'aria-live': 'polite' });
+  const logBox = h('div', {});
+  const draftBox = h('div', {});
+  const draftBtn = h('button', { class: 'btn' }, 'Soạn thảo');
+
+  const renderLog = (): void => {
+    logBox.replaceChildren(...chatLog.map((e) => h('div', { class: 'card' },
+      h('div', { class: 'hint' }, `Dàn ý: ${e.brief}`),
+      h('div', {}, `${e.count} ý tưởng · ${e.quote}`))));
+  };
+  renderLog();
+
+  /** The draft card: every idea editable, the combined quote on show, approval enqueues exactly this draft. */
+  const renderDraft = (draft: ChatDraft): void => {
+    const inputs = draft.ideas.map((idea) => h('textarea', { value: idea, rows: 2, 'aria-label': 'Ý tưởng đã soạn' }) as HTMLTextAreaElement);
+    const quote = h('div', { class: 'estimate' }, ...estimateNodes(draft.estimate, draft.request));
+    const approve = h('button', { class: 'btn' }, 'Duyệt & chạy lô này');
+    const redraft = h('button', { class: 'btn ghost' }, 'Soạn lại');
+    approve.addEventListener('click', async () => {
+      const ideas = inputs.map((i) => i.value.trim()).filter(Boolean);
+      if (ideas.length === 0) { msg.className = 'msg err'; msg.textContent = 'Cần ít nhất một ý tưởng.'; return; }
+      (approve as HTMLButtonElement).disabled = true;
+      const enq = await api.enqueue({ ...draft.request, ideas });
+      (approve as HTMLButtonElement).disabled = false;
+      if (!enq.ok) { msg.className = 'msg err'; msg.textContent = enq.error; return; }
+      chatDraft = undefined;
+      tab = 'batch'; void render(); // the approved batch is now a normal queued job: watch it in the batch tab
+    });
+    redraft.addEventListener('click', () => { chatDraft = undefined; draftBox.replaceChildren(); (brief as HTMLTextAreaElement).focus(); });
+    draftBox.replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'Bản soạn thảo'),
+      h('div', { class: 'hint' }, 'AI chỉ soạn thảo — chưa chạy gì cả. Sửa ý tưởng rồi duyệt, lô sẽ vào hàng chờ với đúng báo giá này (trần chi tiêu kiểm lại lúc duyệt).'),
+      ...inputs.map((inp, i) => field(`Ý tưởng ${i + 1}`, inp)),
+      quote, h('div', { class: 'row' }, approve, redraft)));
+  };
+  if (chatDraft) renderDraft(chatDraft);
+
+  draftBtn.addEventListener('click', async () => {
+    chatBriefText = (brief as HTMLTextAreaElement).value;
+    const d: DraftRequest = {
+      brief: chatBriefText, count: Math.min(100, Math.max(1, Number((count as HTMLInputElement).value) || 5)),
+      mode: (mode as HTMLSelectElement).value as DraftRequest['mode'], durationSec: Number((dur as HTMLInputElement).value),
+      aspect: (aspect as HTMLSelectElement).value as DraftRequest['aspect'], resolution: (res as HTMLSelectElement).value as DraftRequest['resolution'],
+      expandWithText: (expand as HTMLInputElement).checked, budgetUsd: Number((budget as HTMLInputElement).value),
+      strategy: (strategy as HTMLSelectElement).value as DraftRequest['strategy'],
+    };
+    (draftBtn as HTMLButtonElement).disabled = true;
+    const r = await api.draftBatch(d);
+    (draftBtn as HTMLButtonElement).disabled = false;
+    if (!r.ok) { msg.className = 'msg err'; msg.textContent = r.error; return; }
+    msg.className = 'msg'; msg.textContent = '';
+    chatDraft = r.draft;
+    chatLog.unshift({ brief: r.draft.brief, count: r.draft.ideas.length, quote: r.draft.estimate.ok ? r.draft.estimate.text : '' });
+    renderLog();
+    renderDraft(r.draft);
+  });
+
+  // Stills have no duration or resolution.
+  const syncMode = () => {
+    const image = (mode as HTMLSelectElement).value === 'image';
+    for (const el of [durField, resField]) el.toggleAttribute('hidden', image);
+  };
+  mode.addEventListener('change', syncMode);
+  syncMode();
+
+  return h('div', {},
+    logBox,
+    h('div', { class: 'card' }, h('h2', {}, 'Soạn lô bằng chat'),
+      h('div', { class: 'hint' }, 'Gõ dàn ý, AI soạn sẵn các ý tưởng + báo giá gộp. Bạn duyệt rồi lô mới chạy — AI không tự chạy.'),
+      brief,
+      h('div', { class: 'grid mt12' },
+        field('Số ý tưởng', count, 'Từ 1 đến 100.'), field('Tạo', mode), durField, field('Tỉ lệ', aspect), resField,
+        field('Ngân sách tối đa (USD)', budget, 'Dừng cứng khi chạm trần.'), field('Chọn nhà cung cấp', strategy)),
+      h('label', { class: 'check' }, expand, 'Mở rộng mỗi ý tưởng đã soạn thêm một lần nữa trước khi chạy (mặc định tắt: ý tưởng đã soạn là mô tả đầy đủ)'),
+      h('div', { class: 'row' }, draftBtn), msg),
+    draftBox);
 }
 
 /** Small preview of a saved result; loaded only when scrolled to (video preload=none), same-origin only. */

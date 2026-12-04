@@ -18,6 +18,7 @@ export function createDemoApi(): SkyloomApi {
     saveProvider: (p) => svc.saveProvider(p),
     removeProvider: (id) => svc.removeProvider(id),
     estimate: (r) => svc.estimate(r),
+    draftBatch: (r) => svc.draftBatch(r),
     run: async (r) => {
       const out = await svc.run(r);
       if (!('error' in out)) {

@@ -8,7 +8,7 @@ import type { ServiceOptions } from '../src/service.ts';
 import type { AppInfo, BatchOutcome, BatchRequest, ProviderInput } from '../src/shared/api.ts';
 import { runToFolder } from '../electron/batchRun.ts';
 import type { DownloadOptions } from '../electron/download.ts';
-import { listHistory, RUN_ID } from '../electron/history.ts';
+import { listHistory, readFirstFrame, RUN_ID } from '../electron/history.ts';
 import { encryptedKeyStore, jsonConfigStore } from '../electron/stores.ts';
 import type { createAuth } from './auth.ts';
 import { createLimiter, parseCookies } from './auth.ts';
@@ -46,6 +46,7 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
   const service = new SkyloomService({
     keys: encryptedKeyStore(cfgDir, aesCipher(o.secret)),
     config: jsonConfigStore(cfgDir),
+    firstFrameReader: (ref) => readFirstFrame(runsDir, ref),
     onEvent: broadcast,
     ...o.serviceOptions,
   });

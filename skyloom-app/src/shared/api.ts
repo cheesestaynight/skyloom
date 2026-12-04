@@ -1,4 +1,4 @@
-import type { Aspect, QueueEvent, Strategy } from 'skyloom-core';
+import type { Aspect, QueueEvent, SpendSummary, Strategy } from 'skyloom-core';
 
 /** Stored in plain JSON. Deliberately has no key field: keys live in the OS-encrypted key store. */
 export interface ProviderConfig {
@@ -80,6 +80,24 @@ export interface HistoryEntry { id: string; createdAt: string; count: number; ok
 
 export interface AppInfo { mode: 'desktop' | 'demo' | 'web'; secureKeys: boolean; note?: string }
 
+/** One batch in the durable queue. `estimateMicro` is the approved quote the dequeue cap check uses; `spentMicro` is what actually ran. */
+export type QueueJobStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+export interface QueueJob {
+  id: string;
+  createdAt: number;
+  status: QueueJobStatus;
+  request: BatchRequest;
+  estimateMicro: number;
+  spentMicro: number;
+  error?: string;
+  startedAt?: number;
+  finishedAt?: number;
+  /** Run folder id in History, once the batch ran. */
+  outputDir?: string;
+}
+export type SpendStatus = SpendSummary;
+export type EnqueueResult = { ok: true; job: QueueJob; position: number } | { ok: false; error: string };
+
 /** The only surface the renderer can use. Everything else (keys, network, disk) stays in the main process. */
 export interface SkyloomApi {
   info(): Promise<AppInfo>;
@@ -87,7 +105,16 @@ export interface SkyloomApi {
   saveProvider(p: ProviderInput): Promise<{ ok: true } | { ok: false; error: string }>;
   removeProvider(id: string): Promise<void>;
   estimate(req: BatchRequest): Promise<EstimateResult>;
+  /** Enqueue a batch and wait until it finishes (it may wait behind earlier batches). */
   run(req: BatchRequest): Promise<BatchOutcome | { error: string }>;
+  /** Enqueue without waiting. `position` is 1-based among queued/running batches. */
+  enqueue(req: BatchRequest): Promise<EnqueueResult>;
+  /** The durable queue, FIFO order. */
+  listQueue(): Promise<QueueJob[]>;
+  /** Cancel one queued or running batch. */
+  cancelJob(id: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Spend so far against the $10/day + $50/month caps. */
+  spend(): Promise<SpendStatus>;
   cancel(): Promise<void>;
   /** Past batches, newest first. */
   listHistory(): Promise<HistoryEntry[]>;

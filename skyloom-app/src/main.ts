@@ -3,7 +3,7 @@ import { MAX_IDEAS_FILE_BYTES, parseIdeasFile } from './ideas.ts';
 import type { QueueEvent } from 'skyloom-core';
 import { createDemoApi } from './demoApi.ts';
 import { createWebApi } from './webApi.ts';
-import type { BatchOutcome, BatchRequest, EstimateResult, ProviderInput, SkyloomApi } from './shared/api.ts';
+import type { BatchOutcome, BatchRequest, EstimateResult, ProviderInput, QueueJob, SkyloomApi } from './shared/api.ts';
 
 const webMode = document.querySelector('meta[name="skyloom-mode"]')?.getAttribute('content') === 'web'; // set by the web server
 const api: SkyloomApi = window.skyloom ?? (webMode ? createWebApi() : createDemoApi());
@@ -28,6 +28,8 @@ const root = document.getElementById('app')!;
 let tab: 'batch' | 'providers' | 'history' = 'batch';
 /** A Library image picked in History as the next batch's first frame: set by historyView, consumed by batchView. */
 let pendingFirstFrame: { runId: string; file: string; idea: string } | undefined;
+/** Queue poller for the batch tab: cleared when the tab is rebuilt or the page hides. */
+let queueTimer: ReturnType<typeof setInterval> | undefined;
 
 async function render(): Promise<void> {
   const info = await api.info();
@@ -105,11 +107,46 @@ async function batchView(): Promise<HTMLElement> {
   const frameName = h('span', { class: 'idea' });
   const frameField = field('Khung hình đầu', h('div', { class: 'row' }, frameName, h('button', { class: 'btn ghost', onclick: () => { pendingFirstFrame = undefined; syncMode(); } }, 'Bỏ')), 'Ảnh đã lưu trong Lịch sử, dùng làm khung hình đầu cho mọi clip trong lô.');
   const estimateBox = h('div', { class: 'estimate', 'aria-live': 'polite' });
+  const spendLine = h('div', { class: 'hint', 'aria-live': 'polite' });
+  const queueList = h('ul', { class: 'items' });
   const list = h('ul', { class: 'items' });
   const summary = h('div', { class: 'summary', 'aria-live': 'polite' });
   const runBtn = h('button', { class: 'btn' }, 'Chạy lô');
   const cancelBtn = h('button', { class: 'btn ghost', disabled: true }, 'Huỷ');
   const estBtn = h('button', { class: 'btn ghost' }, 'Xem báo giá');
+
+  /** Spend against the $10/day + $50/month caps (advisory: a failure here must not block the batch view). */
+  const refreshSpend = async (): Promise<void> => {
+    try {
+      const s = await api.spend();
+      spendLine.textContent = `Hôm nay đã tiêu ${usdText(s.spentToday)} / ${usdText(s.dailyCap)} · tháng này ${usdText(s.spentMonth)} / ${usdText(s.monthlyCap)}.`;
+    } catch { /* ignore */ }
+  };
+  /** Active queued/running batches, FIFO order; returns true while anything is still waiting. */
+  const refreshQueue = async (): Promise<boolean> => {
+    let jobs: QueueJob[] = [];
+    try { jobs = await api.listQueue(); } catch { return false; }
+    const active = jobs.filter((j) => j.status === 'queued' || j.status === 'running');
+    if (active.length === 0) {
+      queueList.replaceChildren(h('li', {}, h('span', { class: 'hint' }, 'Không có lô nào đang chờ.')));
+      return false;
+    }
+    queueList.replaceChildren(...active.map((j, i) => h('li', {},
+      h('span', { class: 'idea', title: j.request.ideas.join(' · ') }, `${j.request.ideas[0] ?? ''}${j.request.ideas.length > 1 ? ` (+${j.request.ideas.length - 1})` : ''}`),
+      h('span', { class: 'st warn' }, j.status === 'running' ? 'Đang chạy' : `Chờ · vị trí ${i + 1}`),
+      h('span', { class: 'sub' }, `${usdText(j.estimateMicro)} dự kiến`),
+      h('button', { class: 'btn ghost', onclick: async () => { await api.cancelJob(j.id); void refreshQueue(); } }, 'Huỷ'))));
+    return true;
+  };
+  const pollQueue = async (): Promise<void> => {
+    await refreshSpend();
+    const busy = await refreshQueue();
+    if (!busy && queueTimer) { clearInterval(queueTimer); queueTimer = undefined; }
+  };
+  if (queueTimer) { clearInterval(queueTimer); queueTimer = undefined; }
+  void pollQueue();
+  queueTimer = setInterval(() => void pollQueue(), 2000);
+  window.addEventListener('pagehide', () => { if (queueTimer) { clearInterval(queueTimer); queueTimer = undefined; } }, { once: true });
 
   const request = (): BatchRequest => {
     const m = (mode as HTMLSelectElement).value as 'video' | 'image' | 'chain';
@@ -177,6 +214,7 @@ async function batchView(): Promise<HTMLElement> {
     (runBtn as HTMLButtonElement).disabled = true; (cancelBtn as HTMLButtonElement).disabled = false;
     const out = await api.run(req);
     (runBtn as HTMLButtonElement).disabled = false; (cancelBtn as HTMLButtonElement).disabled = true;
+    void refreshSpend(); void refreshQueue();
     if ('error' in out) { summary.className = 'summary msg err'; summary.textContent = out.error; return; }
     finish(out);
   });
@@ -201,8 +239,9 @@ async function batchView(): Promise<HTMLElement> {
         countField, refField, frameField),
       refNote,
       h('label', { class: 'check' }, expand, 'Dùng văn bản AI mở rộng mỗi ý tưởng thành mô tả cảnh quay trước'),
-      h('div', { class: 'row' }, estBtn, runBtn, cancelBtn), estimateBox),
-    h('div', { class: 'card' }, h('h2', {}, 'Tiến độ'), list, summary));
+      h('div', { class: 'row' }, estBtn, runBtn, cancelBtn), estimateBox, spendLine),
+    h('div', { class: 'card' }, h('h2', {}, 'Tiến độ'), list, summary),
+    h('div', { class: 'card' }, h('h2', {}, 'Hàng chờ'), h('div', { class: 'hint' }, 'Lô mới chờ sau lô đang chạy thay vì báo lỗi; trần chi tiêu được kiểm lại lúc lô bắt đầu chạy.'), queueList));
   // Stills have no duration or resolution, and "expand with text" is only about prompts, so it stays available.
   // Chain batches make one still per idea, then one clip: duration/resolution are the video leg's, reference images are the still leg's.
   const syncMode = () => {

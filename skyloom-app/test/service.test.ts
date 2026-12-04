@@ -1,9 +1,16 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SkyloomService, validateBatch, validateProvider } from '../src/service.ts';
 import type { ConfigStore, KeyStore } from '../src/service.ts';
 import type { BatchRequest, ProviderConfig, ProviderInput } from '../src/shared/api.ts';
+import { memoryLedgerStore } from 'skyloom-core';
+import { memoryQueueStore, newJobId } from '../src/batchQueue.ts';
+import type { QueueJob } from '../src/shared/api.ts';
+import { jsonLedgerStore, jsonQueueStore } from '../electron/stores.ts';
 
 const memory = () => {
   let cfg: ProviderConfig[] = [];
@@ -91,14 +98,19 @@ describe('batches', () => {
     expect(out.spentMicro).toBeLessThanOrEqual(100_000);
   });
 
-  it('refuses a second concurrent run and can cancel the first', async () => {
+  it('a second run waits in the queue instead of failing, and cancelling the first lets it run', async () => {
     const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()), demo: true, demoDelayMs: 50, retryBaseMs: 1 });
     const first = s.run(req({ ideas: ['a', 'b', 'c', 'd', 'e', 'f'] }));
     await new Promise((r) => setTimeout(r, 10));
-    expect('error' in (await s.run(req()))).toBe(true);
+    const second = s.run(req());
+    await new Promise((r) => setTimeout(r, 10));
+    expect((await s.listQueue()).map((j) => j.status)).toEqual(['running', 'queued']);
     await s.cancel();
     const out = await first;
     expect('cancelled' in out && out.cancelled).toBe(true);
+    const out2 = await second;
+    if ('error' in out2) throw new Error(out2.error);
+    expect(out2.items.every((i) => i.ok)).toBe(true);
   });
 });
 
@@ -554,5 +566,123 @@ describe('first frame from a Library image (step 3)', () => {
   it('a reader failure is reported, not retried as a generation', async () => {
     const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()), firstFrameReader: async () => ({ ok: false, error: 'Không đọc được ảnh đã lưu.' }) });
     expect(await s.estimate(req({ ideas: ['a'], firstFrameRef: ref }))).toMatchObject({ ok: false, error: 'Không đọc được ảnh đã lưu.' });
+  });
+});
+
+describe('durable queue + spend ledger (step 4)', () => {
+  const seededLedger = async (entries: { at: number; amount: number }[]) => {
+    const store = memoryLedgerStore();
+    await store.save({ version: 1, entries });
+    return store;
+  };
+  const today = (h = 12) => Date.UTC(2026, 11, 4, h);
+
+  it('runs two batches FIFO: the second finishes after the first', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, demo: true, demoDelayMs: 60, retryBaseMs: 1 });
+    const slow = s.run(req({ ideas: ['a', 'b', 'c', 'd', 'e', 'f'] }));
+    const fast = s.run(req({ ideas: ['z'] }));
+    const [o1, o2] = await Promise.all([slow, fast]);
+    if ('error' in o1) throw new Error(o1.error);
+    if ('error' in o2) throw new Error(o2.error);
+    const jobs = await s.listQueue();
+    expect(jobs.map((j) => j.status)).toEqual(['done', 'done']);
+    expect(jobs[0]!.finishedAt).toBeLessThanOrEqual(jobs[1]!.finishedAt!);
+    expect(jobs[1]!.spentMicro).toBe(50_000); // 1 idea × $0.05
+  });
+
+  it('the day cap blocks an enqueue at $10/day, naming the cap', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, demo: true, retryBaseMs: 1, ledger: await seededLedger([{ at: today(), amount: 9_990_000 }]), now: () => today() });
+    const enq = await s.enqueue(req({ ideas: ['a'] }));
+    expect(enq.ok).toBe(false);
+    if (enq.ok) throw new Error('should have failed');
+    expect(enq.error).toMatch(/10.*ngày|ngày.*10/);
+  });
+
+  it('the month cap blocks an enqueue at $50/month even when today has room', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, demo: true, retryBaseMs: 1, ledger: await seededLedger([{ at: Date.UTC(2026, 11, 1, 12), amount: 49_980_000 }]), now: () => today() });
+    const enq = await s.enqueue(req({ ideas: ['a'] }));
+    expect(enq.ok).toBe(false);
+    if (enq.ok) throw new Error('should have failed');
+    expect(enq.error).toMatch(/50.*tháng|tháng.*50/);
+  });
+
+  it('spend() reports today + this month after a demo batch', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, demo: true, retryBaseMs: 1, now: () => today() });
+    const out = await s.run(req({ ideas: ['a', 'b'] }));
+    if ('error' in out) throw new Error(out.error);
+    const spend = await s.spend();
+    expect(spend.spentToday).toBe(100_000);
+    expect(spend.remainingToday).toBe(9_900_000);
+    expect(spend.spentMonth).toBe(100_000);
+    expect(spend.remainingMonth).toBe(49_900_000);
+  });
+
+  it('a queued job can be cancelled while waiting; the first batch still completes', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, demo: true, demoDelayMs: 60, retryBaseMs: 1 });
+    const first = s.run(req({ ideas: ['a', 'b', 'c', 'd'] }));
+    const second = s.run(req({ ideas: ['z'] }));
+    await new Promise((r) => setTimeout(r, 10));
+    const queued = (await s.listQueue()).find((j) => j.status === 'queued');
+    expect(queued).toBeTruthy();
+    expect((await s.cancelJob(queued!.id)).ok).toBe(true);
+    const o2 = await second;
+    expect('cancelled' in o2 && o2.cancelled).toBe(true);
+    const o1 = await first;
+    if ('error' in o1) throw new Error(o1.error);
+    expect(o1.items.every((i) => i.ok)).toBe(true);
+  });
+
+  it('restart recovery: an interrupted running job is marked failed, a queued job is not stuck', async () => {
+    const qstore = memoryQueueStore();
+    const runningJob: QueueJob = { id: newJobId(new Date(today())), createdAt: today(), startedAt: today(), status: 'running', request: req({ ideas: ['a'] }), estimateMicro: 50_000, spentMicro: 0 };
+    const queuedJob: QueueJob = { id: newJobId(new Date(today() + 1000)), createdAt: today(), status: 'queued', request: req({ ideas: ['b'] }), estimateMicro: 50_000, spentMicro: 0 };
+    qstore.jobs.push(runningJob, queuedJob);
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, queue: qstore, retryBaseMs: 1, now: () => today() });
+    await s.start();
+    await new Promise((r) => setTimeout(r, 50));
+    const jobs = await s.listQueue();
+    const interrupted = jobs.find((j) => j.id === runningJob.id)!;
+    expect(interrupted.status).toBe('failed');
+    expect(interrupted.error).toMatch(/khởi động lại/);
+    const wasQueued = jobs.find((j) => j.id === queuedJob.id)!;
+    expect(['failed', 'done']).toContain(wasQueued.status);
+  });
+
+  it('the ledger survives a restart through the JSON file store', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'skyloom-step4-'));
+    try {
+      const m1 = memory();
+      const s1 = new SkyloomService({ keys: m1.keyStore, config: m1.config, demo: true, retryBaseMs: 1, ledger: jsonLedgerStore(dir), queue: jsonQueueStore(dir), now: () => today() });
+      const out = await s1.run(req({ ideas: ['a'] }));
+      if ('error' in out) throw new Error(out.error);
+      const m2 = memory();
+      const s2 = new SkyloomService({ keys: m2.keyStore, config: m2.config, demo: true, retryBaseMs: 1, ledger: jsonLedgerStore(dir), queue: jsonQueueStore(dir), now: () => today() });
+      const spend = await s2.spend();
+      expect(spend.spentToday).toBe(50_000);
+      expect(spend.spentMonth).toBe(50_000);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a broken queue.json starts empty instead of crashing the service', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'skyloom-step4-'));
+    try {
+      const { writeFile } = await import('node:fs/promises');
+      await writeFile(join(dir, 'queue.json'), '{ not json', 'utf8');
+      const m = memory();
+      const s = new SkyloomService({ keys: m.keyStore, config: m.config, demo: true, retryBaseMs: 1, queue: jsonQueueStore(dir), now: () => today() });
+      const out = await s.run(req({ ideas: ['a'] }));
+      if ('error' in out) throw new Error(out.error);
+      expect((await s.listQueue()).map((j) => j.status)).toEqual(['done']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -23,7 +23,8 @@ try {
 }
 async function main(): Promise<void> {
   await mkdir(dataDir, { recursive: true });
-  const { server } = createWebServer({ dataDir, staticDir, auth, secret });
+  const { server, service } = createWebServer({ dataDir, staticDir, auth, secret });
+  await service.start(); // recover the durable queue + spend ledger before serving
   server.listen(port, '0.0.0.0', () => console.log(`Skyloom web listening on :${port} (data: ${dataDir})`));
   const stop = () => server.close(() => process.exit(0));
   process.on('SIGTERM', stop);

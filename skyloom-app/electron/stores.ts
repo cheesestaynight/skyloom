@@ -1,7 +1,11 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import type { LedgerStore } from 'skyloom-core';
+import { emptyLedgerData } from 'skyloom-core';
 import type { ConfigStore, KeyStore } from '../src/service.ts';
-import type { ProviderConfig } from '../src/shared/api.ts';
+import type { QueueStore } from '../src/batchQueue.ts';
+import { JOB_ID_RE } from '../src/batchQueue.ts';
+import type { ProviderConfig, QueueJob } from '../src/shared/api.ts';
 
 /** Minimal slice of Electron's safeStorage so the stores can be tested without Electron. */
 export interface Cipher {
@@ -25,6 +29,52 @@ async function writeJson(file: string, data: unknown, mode?: number): Promise<vo
 export const jsonConfigStore = (dir: string): ConfigStore => {
   const file = join(dir, 'providers.json');
   return { load: () => readJson<ProviderConfig[]>(file, []), save: (l) => writeJson(file, l) };
+};
+
+/**
+ * Durable batch queue (step 4): `<dataDir>/queue.json`. Jobs are user-editable files, so
+ * only well-formed jobs are kept; a broken file starts empty rather than failing startup.
+ */
+export const jsonQueueStore = (dataDir: string): QueueStore => {
+  const file = join(dataDir, 'queue.json');
+  return {
+    load: async () => {
+      const raw = await readJson<unknown>(file, []);
+      if (!Array.isArray(raw)) return [];
+      return raw.filter((j): j is QueueJob =>
+        !!j && typeof j === 'object' && typeof (j as QueueJob).id === 'string' && JOB_ID_RE.test((j as QueueJob).id)
+        && ['queued', 'running', 'done', 'failed', 'cancelled'].includes((j as QueueJob).status)
+        && !!(j as QueueJob).request && typeof (j as QueueJob).request === 'object'
+        && Array.isArray(((j as QueueJob).request as { ideas?: unknown }).ideas)
+        && Number.isFinite((j as QueueJob).estimateMicro));
+    },
+    save: (jobs) => writeJson(file, jobs),
+  };
+};
+
+/** Persistent spend ledger (step 4): `<dataDir>/spend.json`, settled entries only. */
+export const jsonLedgerStore = (dataDir: string): LedgerStore => {
+  const file = join(dataDir, 'spend.json');
+  return {
+    load: async () => {
+      const raw = await readJson<unknown>(file, emptyLedgerData());
+      const list = (raw && typeof raw === 'object' && Array.isArray((raw as { entries?: unknown }).entries))
+        ? (raw as { entries: unknown[] }).entries : [];
+      const entries = list.filter((e): e is Record<string, unknown> => {
+        if (!e || typeof e !== 'object') return false;
+        const r = e as Record<string, unknown>;
+        return Number.isFinite(r.at) && Number.isFinite(r.amount) && (r.amount as number) >= 0;
+      })
+        .map((e) => {
+          const out: { at: number; amount: number; batchId?: string; label?: string } = { at: e.at as number, amount: e.amount as number };
+          if (typeof e.batchId === 'string') out.batchId = e.batchId;
+          if (typeof e.label === 'string') out.label = e.label;
+          return out;
+        });
+      return { version: 1, entries };
+    },
+    save: (data) => writeJson(file, data),
+  };
 };
 
 /**

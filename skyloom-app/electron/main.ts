@@ -1,10 +1,10 @@
 import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron';
 import { join } from 'node:path';
 import { SkyloomService } from '../src/service.ts';
-import type { AppInfo, BatchRequest, ProviderInput } from '../src/shared/api.ts';
+import type { AppInfo, BatchRequest, ProviderInput, QueueJob } from '../src/shared/api.ts';
 import { runToFolder } from './batchRun.ts';
 import { listHistory, readFirstFrame, runDir } from './history.ts';
-import { encryptedKeyStore, jsonConfigStore } from './stores.ts';
+import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonQueueStore } from './stores.ts';
 import type { Cipher } from './stores.ts';
 
 const cipher: Cipher = {
@@ -23,10 +23,11 @@ function wire(): void {
   ipcMain.handle('providers:save', (_e, p: ProviderInput) => service.saveProvider(p));
   ipcMain.handle('providers:remove', (_e, id: string) => service.removeProvider(String(id)));
   ipcMain.handle('batch:estimate', (_e, r: BatchRequest) => service.estimate(r));
-  ipcMain.handle('batch:run', async (_e, r: BatchRequest) => {
-    const out = await runToFolder(service, r, join(app.getPath('documents'), 'Skyloom'));
-    return 'error' in out ? out : { ...out, outputDir: out.dir };
-  });
+  ipcMain.handle('batch:run', (_e, r: BatchRequest) => service.run(r));
+  ipcMain.handle('batch:enqueue', (_e, r: BatchRequest) => service.enqueue(r));
+  ipcMain.handle('batch:queue', () => service.listQueue());
+  ipcMain.handle('batch:cancel-job', (_e, id: string) => service.cancelJob(String(id)));
+  ipcMain.handle('batch:spend', () => service.spend());
   ipcMain.handle('batch:cancel', () => service.cancel());
   const base = () => join(app.getPath('documents'), 'Skyloom');
   ipcMain.handle('history:list', () => listHistory(base()));
@@ -53,9 +54,17 @@ void app.whenReady().then(() => {
   service = new SkyloomService({
     keys: encryptedKeyStore(dir, cipher),
     config: jsonConfigStore(dir),
+    queue: jsonQueueStore(dir),
+    ledger: jsonLedgerStore(dir),
     firstFrameReader: (ref) => readFirstFrame(join(app.getPath('documents'), 'Skyloom'), ref),
     onEvent: (e) => win?.webContents.send('batch:event', e),
+    runner: async (job: QueueJob, signal: AbortSignal) => {
+      const out = await runToFolder(service, job.request, join(app.getPath('documents'), 'Skyloom'), {}, { jobId: job.id, signal });
+      if ('error' in out) return { ok: false, error: out.error };
+      return { ok: true, spentMicro: out.spentMicro, cancelled: out.cancelled, outputDir: out.runId, outcome: { ...out, outputDir: out.dir } };
+    },
   });
+  void service.start(); // recover the durable queue + spend ledger (public methods also start lazily)
   wire();
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

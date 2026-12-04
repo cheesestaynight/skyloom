@@ -124,6 +124,33 @@ export interface QueueJob {
 export type SpendStatus = SpendSummary;
 export type EnqueueResult = { ok: true; job: QueueJob; position: number } | { ok: false; error: string };
 
+/** One preset recipe, as served to the owner: the webhook URL path plus the token to copy into n8n. Tokens are only ever returned by this authed list endpoint (and rotate). */
+export interface RecipeInfo {
+  id: string;
+  version: number;
+  name: string;
+  description: string;
+  kind: 'video' | 'image' | 'chain';
+  /** Path only (`/webhook/<id>`): the page prefixes its own origin when copying. */
+  webhookUrl: string;
+  token: string;
+}
+
+/** A quoted but UNAPPROVED batch (step 6): created by a webhook trigger, it waits here until the owner approves it in the UI. It is never enqueued or run by the trigger. */
+export interface PendingBatch {
+  id: string;
+  recipeId: string;
+  recipeName: string;
+  request: BatchRequest;
+  estimate: EstimateResult;
+  createdAt: number;
+  source: 'webhook';
+}
+export type CreatePendingResult = { ok: true; pending: PendingBatch } | { ok: false; error: string };
+export type ApprovePendingResult = { ok: true; job: QueueJob; position: number } | { ok: false; error: string; notFound?: boolean };
+export type RejectPendingResult = { ok: true } | { ok: false; error: string; notFound?: boolean };
+export type RotateTokenResult = { ok: true; token: string } | { ok: false; error: string };
+
 /** The only surface the renderer can use. Everything else (keys, network, disk) stays in the main process. */
 export interface SkyloomApi {
   info(): Promise<AppInfo>;
@@ -139,6 +166,16 @@ export interface SkyloomApi {
   enqueue(req: BatchRequest): Promise<EnqueueResult>;
   /** The durable queue, FIFO order. */
   listQueue(): Promise<QueueJob[]>;
+  /** Recipes as webhooks: list each recipe's URL path + token (auto-generated on first use, one per recipe). */
+  listWebhooks(): Promise<RecipeInfo[]>;
+  /** Replace one recipe's webhook token and return the new one (once). The old token stops working immediately. */
+  rotateWebhookToken(recipeId: string): Promise<RotateTokenResult>;
+  /** Quoted but unapproved batches, waiting for the owner (newest last, creation order). */
+  listPending(): Promise<PendingBatch[]>;
+  /** Approve a pending batch: re-quotes and re-checks the caps, then enqueues it through the normal queue. */
+  approvePending(id: string): Promise<ApprovePendingResult>;
+  /** Drop a pending batch without running it. */
+  rejectPending(id: string): Promise<RejectPendingResult>;
   /** Cancel one queued or running batch. */
   cancelJob(id: string): Promise<{ ok: true } | { ok: false; error: string }>;
   /** Spend so far against the $10/day + $50/month caps. */

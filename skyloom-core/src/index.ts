@@ -13,6 +13,8 @@ export { estimateBatch, imageCall, imageSize, runBatch, stillImageUrl, videoCall
 export type { BatchSpec, Estimate, ItemResult } from './pipeline.ts';
 export { draftIdeas, parseDraftIdeas, MAX_BRIEF_CHARS, MAX_DRAFT_COUNT } from './draft.ts';
 export type { DraftKind } from './draft.ts';
+export { listRecipes, getRecipe, mapRecipeInput, validateRecipe, PRODUCT_ANGLES } from './recipes.ts';
+export type { Recipe, RecipeField, RecipeDefaults, RecipeKind, RecipeBatchRequest } from './recipes.ts';
 export { openAiCompatText } from './providers/openaiCompat.ts';
 export type { OpenAiCompatConfig } from './providers/openaiCompat.ts';
 export { mockProvider } from './providers/mock.ts';

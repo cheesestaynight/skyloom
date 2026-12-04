@@ -10,7 +10,7 @@ import type { BatchRequest, DraftRequest, ProviderConfig, ProviderInput } from '
 import { memoryLedgerStore, usd } from 'skyloom-core';
 import { memoryQueueStore, newJobId } from '../src/batchQueue.ts';
 import type { QueueJob } from '../src/shared/api.ts';
-import { jsonLedgerStore, jsonQueueStore } from '../electron/stores.ts';
+import { jsonLedgerStore, jsonPendingStore, jsonQueueStore } from '../electron/stores.ts';
 
 const memory = () => {
   let cfg: ProviderConfig[] = [];
@@ -776,5 +776,174 @@ describe('chat draft (step 5)', () => {
     if (!enq.ok) throw new Error('expected enqueue ok');
     expect(enq.job.request.ideas).toEqual(ideas);
     expect(enq.job.estimateMicro).toBe(100_000);
+  });
+});
+
+describe('recipes + webhook pending (step 6)', () => {
+  const today = (h = 12) => Date.UTC(2026, 11, 4, h);
+  const seededLedger = async (entries: { at: number; amount: number }[]) => {
+    const store = memoryLedgerStore();
+    await store.save({ version: 1, entries });
+    return store;
+  };
+  const demo = (over: Record<string, unknown> = {}) => new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()), demo: true, demoDelayMs: 1, retryBaseMs: 1, ...over });
+  const photo = 'https://example.com/product.jpg';
+
+  it('lists four webhooks with one stable 32-hex token each', async () => {
+    const s = demo();
+    const list = await s.listWebhooks();
+    expect(list.map((w) => w.id).sort()).toEqual(['blog-post-5-clips', 'idea-to-image', 'idea-to-video', 'product-photo-3-angles']);
+    for (const w of list) {
+      expect(w.webhookUrl).toBe(`/webhook/${w.id}`);
+      expect(w.token).toMatch(/^[0-9a-f]{32}$/);
+      expect(w.version).toBe(1);
+    }
+    const again = await s.listWebhooks();
+    expect(again.map((w) => w.token)).toEqual(list.map((w) => w.token)); // stable until rotated
+    expect(new Set(list.map((w) => w.token)).size).toBe(4); // one token per recipe, not one shared token
+    // Two concurrent lists must agree: token generation is serialised, so no call gets a token another call overwrote.
+    const [first, second] = await Promise.all([s.listWebhooks(), s.listWebhooks()]);
+    expect(first.map((w) => w.token)).toEqual(second.map((w) => w.token));
+    expect(first.map((w) => w.token)).toEqual(list.map((w) => w.token));
+    for (const w of first) expect(await s.verifyWebhookToken(w.id, w.token)).toBe(true);
+  });
+
+  it('verifies only the right token, and rotate replaces it', async () => {
+    const s = demo();
+    const [a] = await s.listWebhooks();
+    const other = (await s.listWebhooks())[1]!;
+    expect(await s.verifyWebhookToken(a!.id, a!.token)).toBe(true);
+    expect(await s.verifyWebhookToken(a!.id, '0'.repeat(32))).toBe(false);
+    expect(await s.verifyWebhookToken(a!.id, other.token)).toBe(false); // another recipe's token does not work here
+    expect(await s.verifyWebhookToken(a!.id, '')).toBe(false);
+    expect(await s.verifyWebhookToken('no-such-recipe', a!.token)).toBe(false);
+    // No token exists yet for a fresh service: verify fails rather than auto-generating one on the public path.
+    const fresh = demo();
+    expect(await fresh.verifyWebhookToken('idea-to-video', 'a'.repeat(32))).toBe(false);
+    const rotated = await s.rotateWebhookToken(a!.id);
+    expect(rotated.ok).toBe(true);
+    if (!rotated.ok) throw new Error('expected ok');
+    expect(rotated.token).toMatch(/^[0-9a-f]{32}$/);
+    expect(rotated.token).not.toBe(a!.token);
+    expect(await s.verifyWebhookToken(a!.id, a!.token)).toBe(false); // old token stops working immediately
+    expect(await s.verifyWebhookToken(a!.id, rotated.token)).toBe(true);
+    expect((await s.listWebhooks()).find((w) => w.id === a!.id)?.token).toBe(rotated.token);
+    expect(await s.rotateWebhookToken('no-such-recipe')).toMatchObject({ ok: false });
+  });
+
+  it('createPending quotes a chain batch and leaves the queue empty (a trigger never enqueues)', async () => {
+    const s = demo();
+    const r = await s.createPending('idea-to-video', { ideas: ['a', 'b'] });
+    expect(r.ok).toBe(true);
+    if (!r.ok) throw new Error('expected ok');
+    expect(r.pending).toMatchObject({ recipeId: 'idea-to-video', recipeName: 'Ý tưởng → Video', source: 'webhook' });
+    expect(r.pending.id).toMatch(/^p-/);
+    expect(r.pending.request).toMatchObject({ mode: 'chain', ideas: ['a', 'b'] });
+    expect(r.pending.estimate).toMatchObject({ ok: true, total: 200_000 }); // 2 × ($0.05 still + $0.05 video)
+    expect(await s.listQueue()).toEqual([]);
+    expect(await s.listPending()).toHaveLength(1);
+    expect(JSON.stringify(await s.listPending())).not.toContain((await s.listWebhooks())[0]!.token); // no token leaks into pending
+  });
+
+  it('maps all four recipes through the trigger path', async () => {
+    const s = demo();
+    const blog = await s.createPending('blog-post-5-clips', { ideas: ['a', 'b', 'c', 'd', 'e'] });
+    expect(blog.ok).toBe(true);
+    if (blog.ok) expect(blog.pending.estimate).toMatchObject({ ok: true, total: 250_000 }); // 5 × $0.05 video
+    expect(await s.createPending('blog-post-5-clips', { ideas: ['a', 'b', 'c', 'd'] })).toMatchObject({ ok: false, error: expect.stringContaining('đúng 5') });
+    const angles = await s.createPending('product-photo-3-angles', { photoUrl: photo, idea: 'bình gốm' });
+    expect(angles.ok).toBe(true);
+    if (angles.ok) {
+      expect(angles.pending.request).toMatchObject({
+        mode: 'chain', referenceImages: [photo],
+        ideas: ['bình gốm — góc chính diện', 'bình gốm — góc ba phần tư', 'bình gốm — góc từ trên xuống'],
+      });
+      expect(angles.pending.estimate).toMatchObject({ ok: true, total: 300_000 }); // 3 × $0.10 chain
+    }
+    const img = await s.createPending('idea-to-image', { ideas: ['x'] });
+    expect(img.ok).toBe(true);
+    if (img.ok) {
+      expect(img.pending.request).toMatchObject({ mode: 'image', ideas: ['x'], imagesPerIdea: 1 });
+      expect(img.pending.estimate).toMatchObject({ ok: true, total: 50_000 });
+    }
+    expect(await s.listPending()).toHaveLength(3);
+    expect(await s.listQueue()).toEqual([]);
+  });
+
+  it('refuses an unknown recipe, unknown body fields and a bad photo URL', async () => {
+    const s = demo();
+    expect(await s.createPending('no-such-recipe', { ideas: ['a'] })).toMatchObject({ ok: false, error: expect.stringContaining('Không tìm thấy công thức') });
+    expect(await s.createPending('idea-to-video', { ideas: ['a'], typo: 1 })).toMatchObject({ ok: false, error: expect.stringContaining('typo') });
+    expect(await s.createPending('idea-to-video', { ideas: [] })).toMatchObject({ ok: false, error: expect.stringContaining('ít nhất một ý tưởng') });
+    expect(await s.createPending('product-photo-3-angles', { photoUrl: 'http://example.com/p.jpg' })).toMatchObject({ ok: false, error: expect.stringContaining('https') });
+    expect(await s.listPending()).toEqual([]);
+  });
+
+  it('approve enqueues through the normal queue and the mock batch runs; reject drops it', async () => {
+    const s = demo();
+    const r = await s.createPending('idea-to-video', { ideas: ['a'] });
+    if (!r.ok) throw new Error('expected ok');
+    const approved = await s.approvePending(r.pending.id);
+    expect(approved.ok).toBe(true);
+    if (!approved.ok) throw new Error('expected ok');
+    expect(approved.position).toBe(1);
+    expect(approved.job.request.ideas).toEqual(['a']);
+    expect(await s.listPending()).toEqual([]);
+    let jobs = await s.listQueue();
+    for (let i = 0; i < 100 && jobs[0]?.status !== 'done'; i++) { await new Promise((r2) => setTimeout(r2, 20)); jobs = await s.listQueue(); }
+    expect(jobs[0]?.status).toBe('done');
+    expect(jobs[0]?.spentMicro).toBe(100_000); // 1 chain idea: $0.05 still + $0.05 video
+    expect((await s.spend()).spentToday).toBe(100_000);
+
+    const r2 = await s.createPending('idea-to-image', { ideas: ['x'] });
+    if (!r2.ok) throw new Error('expected ok');
+    expect(await s.rejectPending(r2.pending.id)).toEqual({ ok: true });
+    expect(await s.listPending()).toEqual([]);
+    expect((await s.listQueue()).filter((j) => j.status === 'queued' || j.status === 'running')).toEqual([]); // rejected, never queued
+  });
+
+  it('approve/reject of an unknown id report not-found', async () => {
+    const s = demo();
+    const id = 'p-2026-01-01T00-00-00-000Z-0000';
+    expect(await s.approvePending(id)).toMatchObject({ ok: false, notFound: true });
+    expect(await s.rejectPending(id)).toMatchObject({ ok: false, notFound: true });
+  });
+
+  it('the trigger-time cap check refuses a quote that breaks $10/day', async () => {
+    const s = demo({ ledger: await seededLedger([{ at: today(), amount: usd(9.96) }]), now: () => today() });
+    const r = await s.createPending('idea-to-video', { ideas: ['a'] }); // $0.10 quote, only $0.04 left today
+    expect(r).toMatchObject({ ok: false, error: expect.stringContaining('$10/ngày') });
+    expect(await s.listPending()).toEqual([]);
+  });
+
+  it('approval re-quotes and re-checks the cap: spend that moved since the trigger refuses, pending stays', async () => {
+    const s = demo({ ledger: await seededLedger([{ at: today(), amount: usd(9.85) }]), now: () => today() });
+    const r = await s.createPending('idea-to-video', { ideas: ['a'] }); // $0.10 quote, $0.15 left today: fits
+    expect(r.ok).toBe(true);
+    if (!r.ok) throw new Error('expected ok');
+    const spent = await s.run(req({ ideas: ['a', 'b', 'c'] })); // 3 × $0.05 video: today is now spent in full
+    if ('error' in spent) throw new Error(spent.error);
+    expect((await s.spend()).spentToday).toBe(10_000_000);
+    expect(await s.approvePending(r.pending.id)).toMatchObject({ ok: false, error: expect.stringContaining('$10/ngày') });
+    expect(await s.listPending()).toHaveLength(1); // still there for a later retry or a reject
+    expect((await s.listQueue()).filter((j) => j.request.ideas.includes('a') && j.status === 'queued')).toEqual([]);
+  });
+
+  it('pending batches survive a restart through pending.json', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'skyloom-step6-'));
+    try {
+      const s1 = demo({ pending: jsonPendingStore(dir) });
+      const r = await s1.createPending('idea-to-video', { ideas: ['a'] });
+      if (!r.ok) throw new Error('expected ok');
+      const s2 = demo({ pending: jsonPendingStore(dir) });
+      const pending = await s2.listPending();
+      expect(pending).toHaveLength(1);
+      expect(pending[0]).toMatchObject({ id: r.pending.id, recipeId: 'idea-to-video' });
+      expect((await s2.approvePending(r.pending.id)).ok).toBe(true);
+      const s3 = demo({ pending: jsonPendingStore(dir) });
+      expect(await s3.listPending()).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

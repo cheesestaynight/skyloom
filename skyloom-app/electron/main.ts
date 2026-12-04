@@ -4,7 +4,7 @@ import { SkyloomService } from '../src/service.ts';
 import type { AppInfo, BatchRequest, DraftRequest, ProviderInput, QueueJob } from '../src/shared/api.ts';
 import { runToFolder } from './batchRun.ts';
 import { listHistory, readFirstFrame, runDir } from './history.ts';
-import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonQueueStore } from './stores.ts';
+import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonPendingStore, jsonQueueStore } from './stores.ts';
 import type { Cipher } from './stores.ts';
 
 const cipher: Cipher = {
@@ -27,6 +27,11 @@ function wire(): void {
   ipcMain.handle('batch:run', (_e, r: BatchRequest) => service.run(r));
   ipcMain.handle('batch:enqueue', (_e, r: BatchRequest) => service.enqueue(r));
   ipcMain.handle('batch:queue', () => service.listQueue());
+  ipcMain.handle('webhooks:list', () => service.listWebhooks());
+  ipcMain.handle('webhooks:rotate', (_e, id: string) => service.rotateWebhookToken(String(id)));
+  ipcMain.handle('pending:list', () => service.listPending());
+  ipcMain.handle('pending:approve', (_e, id: string) => service.approvePending(String(id)));
+  ipcMain.handle('pending:reject', (_e, id: string) => service.rejectPending(String(id)));
   ipcMain.handle('batch:cancel-job', (_e, id: string) => service.cancelJob(String(id)));
   ipcMain.handle('batch:spend', () => service.spend());
   ipcMain.handle('batch:cancel', () => service.cancel());
@@ -57,6 +62,7 @@ void app.whenReady().then(() => {
     config: jsonConfigStore(dir),
     queue: jsonQueueStore(dir),
     ledger: jsonLedgerStore(dir),
+    pending: jsonPendingStore(dir),
     firstFrameReader: (ref) => readFirstFrame(join(app.getPath('documents'), 'Skyloom'), ref),
     onEvent: (e) => win?.webContents.send('batch:event', e),
     runner: async (job: QueueJob, signal: AbortSignal) => {

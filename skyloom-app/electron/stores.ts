@@ -5,7 +5,9 @@ import { emptyLedgerData } from 'skyloom-core';
 import type { ConfigStore, KeyStore } from '../src/service.ts';
 import type { QueueStore } from '../src/batchQueue.ts';
 import { JOB_ID_RE } from '../src/batchQueue.ts';
-import type { ProviderConfig, QueueJob } from '../src/shared/api.ts';
+import type { PendingStore } from '../src/pendingStore.ts';
+import { PENDING_ID_RE } from '../src/pendingStore.ts';
+import type { PendingBatch, ProviderConfig, QueueJob } from '../src/shared/api.ts';
 
 /** Minimal slice of Electron's safeStorage so the stores can be tested without Electron. */
 export interface Cipher {
@@ -18,10 +20,10 @@ export interface Cipher {
 async function readJson<T>(file: string, fallback: T): Promise<T> {
   try { return JSON.parse(await readFile(file, 'utf8')) as T; } catch { return fallback; }
 }
-/** Write-then-rename so a crash never leaves a half-written file. */
+/** Write-then-rename so a crash never leaves a half-written file. The temp name is unique per call: two concurrent saves (e.g. four webhook tokens generated at once) used to share one `<file>.tmp` and one rename failed with ENOENT. */
 async function writeJson(file: string, data: unknown, mode?: number): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
+  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   await writeFile(tmp, JSON.stringify(data, null, 2), { ...(mode ? { mode } : {}) });
   await rename(tmp, file);
 }
@@ -49,6 +51,30 @@ export const jsonQueueStore = (dataDir: string): QueueStore => {
         && Number.isFinite((j as QueueJob).estimateMicro));
     },
     save: (jobs) => writeJson(file, jobs),
+  };
+};
+
+/**
+ * Pending batches (step 6): `<dataDir>/pending.json`. Quoted but unapproved batches
+ * created by webhook triggers; only well-formed entries are kept, a broken file
+ * starts empty rather than failing startup.
+ */
+export const jsonPendingStore = (dataDir: string): PendingStore => {
+  const file = join(dataDir, 'pending.json');
+  return {
+    load: async () => {
+      const raw = await readJson<unknown>(file, []);
+      if (!Array.isArray(raw)) return [];
+      return raw.filter((p): p is PendingBatch =>
+        !!p && typeof p === 'object' && typeof (p as PendingBatch).id === 'string' && PENDING_ID_RE.test((p as PendingBatch).id)
+        && typeof (p as PendingBatch).recipeId === 'string' && typeof (p as PendingBatch).recipeName === 'string'
+        && !!(p as PendingBatch).request && typeof (p as PendingBatch).request === 'object'
+        && Array.isArray(((p as PendingBatch).request as { ideas?: unknown }).ideas)
+        && !!(p as PendingBatch).estimate && typeof (p as PendingBatch).estimate === 'object'
+        && ((p as PendingBatch).estimate as { ok?: unknown }).ok === true
+        && Number.isFinite((p as PendingBatch).createdAt) && (p as PendingBatch).source === 'webhook');
+    },
+    save: (items) => writeJson(file, items),
   };
 };
 

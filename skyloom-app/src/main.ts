@@ -3,7 +3,7 @@ import { MAX_IDEAS_FILE_BYTES, parseIdeasFile } from './ideas.ts';
 import type { QueueEvent } from 'skyloom-core';
 import { createDemoApi } from './demoApi.ts';
 import { createWebApi } from './webApi.ts';
-import type { BatchOutcome, BatchRequest, ChatDraft, DraftRequest, EstimateResult, ProviderInput, QueueJob, SkyloomApi } from './shared/api.ts';
+import type { BatchOutcome, BatchRequest, ChatDraft, DraftRequest, EstimateResult, PendingBatch, ProviderInput, QueueJob, SkyloomApi } from './shared/api.ts';
 
 const webMode = document.querySelector('meta[name="skyloom-mode"]')?.getAttribute('content') === 'web'; // set by the web server
 const api: SkyloomApi = window.skyloom ?? (webMode ? createWebApi() : createDemoApi());
@@ -126,6 +126,8 @@ async function batchView(): Promise<HTMLElement> {
   const estimateBox = h('div', { class: 'estimate', 'aria-live': 'polite' });
   const spendLine = h('div', { class: 'hint', 'aria-live': 'polite' });
   const queueList = h('ul', { class: 'items' });
+  const pendingList = h('ul', { class: 'items' });
+  const pendingMsg = h('div', { class: 'msg', 'aria-live': 'polite' });
   const list = h('ul', { class: 'items' });
   const summary = h('div', { class: 'summary', 'aria-live': 'polite' });
   const runBtn = h('button', { class: 'btn' }, 'Chạy lô');
@@ -155,10 +157,35 @@ async function batchView(): Promise<HTMLElement> {
       h('button', { class: 'btn ghost', onclick: async () => { await api.cancelJob(j.id); void refreshQueue(); } }, 'Huỷ'))));
     return true;
   };
+  /** Quoted but unapproved batches (webhook triggers): returns true while any are waiting. */
+  const refreshPending = async (): Promise<boolean> => {
+    let items: PendingBatch[] = [];
+    try { items = await api.listPending(); } catch { return false; }
+    if (items.length === 0) {
+      pendingList.replaceChildren(h('li', {}, h('span', { class: 'hint' }, 'Không có lô nào chờ duyệt.')));
+      return false;
+    }
+    pendingList.replaceChildren(...items.map((p) => h('li', {},
+      h('span', { class: 'idea', title: p.request.ideas.join(' · ') }, `${p.recipeName} · ${p.request.ideas.length} ý tưởng`),
+      h('span', { class: 'sub' }, `${p.estimate.ok ? usdText(p.estimate.total) : ''} · ${new Date(p.createdAt).toLocaleString('vi-VN')}`),
+      h('button', { class: 'btn', onclick: async () => {
+        const r = await api.approvePending(p.id);
+        if (!r.ok) { pendingMsg.className = 'msg err'; pendingMsg.textContent = r.error; return; }
+        pendingMsg.className = 'msg'; pendingMsg.textContent = '';
+        void refreshPending(); void refreshQueue();
+      } }, 'Duyệt & chạy'),
+      h('button', { class: 'btn ghost', onclick: async () => {
+        const r = await api.rejectPending(p.id);
+        if (!r.ok) { pendingMsg.className = 'msg err'; pendingMsg.textContent = r.error; return; }
+        void refreshPending();
+      } }, 'Bỏ'))));
+    return true;
+  };
   const pollQueue = async (): Promise<void> => {
     await refreshSpend();
     const busy = await refreshQueue();
-    if (!busy && queueTimer) { clearInterval(queueTimer); queueTimer = undefined; }
+    const waiting = await refreshPending();
+    if (!busy && !waiting && queueTimer) { clearInterval(queueTimer); queueTimer = undefined; }
   };
   if (queueTimer) { clearInterval(queueTimer); queueTimer = undefined; }
   void pollQueue();
@@ -249,7 +276,8 @@ async function batchView(): Promise<HTMLElement> {
       h('label', { class: 'check' }, expand, 'Dùng văn bản AI mở rộng mỗi ý tưởng thành mô tả cảnh quay trước'),
       h('div', { class: 'row' }, estBtn, runBtn, cancelBtn), estimateBox, spendLine),
     h('div', { class: 'card' }, h('h2', {}, 'Tiến độ'), list, summary),
-    h('div', { class: 'card' }, h('h2', {}, 'Hàng chờ'), h('div', { class: 'hint' }, 'Lô mới chờ sau lô đang chạy thay vì báo lỗi; trần chi tiêu được kiểm lại lúc lô bắt đầu chạy.'), queueList));
+    h('div', { class: 'card' }, h('h2', {}, 'Hàng chờ'), h('div', { class: 'hint' }, 'Lô mới chờ sau lô đang chạy thay vì báo lỗi; trần chi tiêu được kiểm lại lúc lô bắt đầu chạy.'), queueList),
+    h('div', { class: 'card' }, h('h2', {}, 'Chờ duyệt'), h('div', { class: 'hint' }, 'Lô webhook gửi tới chỉ nằm đây sau khi đã báo giá — chưa chạy gì cả. Duyệt thì lô vào hàng chờ, bỏ thì mất.'), pendingList, pendingMsg));
   // Stills have no duration or resolution, and "expand with text" is only about prompts, so it stays available.
   // Chain batches make one still per idea, then one clip: duration/resolution are the video leg's, reference images are the still leg's.
   const syncMode = () => {
@@ -386,7 +414,29 @@ async function historyView(demo: boolean): Promise<HTMLElement> {
 
 async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLElement> {
   const list = await api.listProviders();
+  const hooks = await api.listWebhooks();
   const msg = h('div', { class: 'msg', 'aria-live': 'polite' });
+  const hookMsg = h('div', { class: 'msg', 'aria-live': 'polite' });
+  /** Copy a webhook URL or token; falls back to a plain message when the clipboard is unavailable. */
+  const copyText = async (text: string, label: string): Promise<void> => {
+    try { await navigator.clipboard.writeText(text); hookMsg.className = 'msg'; hookMsg.textContent = `Đã sao chép ${label}.`; }
+    catch { hookMsg.className = 'msg err'; hookMsg.textContent = 'Không sao chép được — hãy bôi đen rồi sao chép tay.'; }
+  };
+  const webhookCard = h('div', { class: 'card' }, h('h2', {}, 'Webhook'),
+    h('div', { class: 'hint' }, 'Mỗi công thức có một địa chỉ webhook riêng + một token riêng. n8n (hoặc bất kỳ ai có token) gọi tới sẽ tạo một lô đã báo giá, nằm ở "Chờ duyệt" trong tab Tạo lô — không tự chạy. Xoay token khi token cũ lộ.'),
+    h('table', {}, h('tbody', {}, ...hooks.map((hook) => h('tr', {},
+      h('td', {}, `${hook.name} (v${hook.version})`),
+      h('td', {}, h('code', {}, hook.webhookUrl)),
+      h('td', {}, h('input', { value: hook.token, readonly: true, 'aria-label': `Token webhook ${hook.name}`, size: 34 })),
+      h('td', {}, h('button', { class: 'btn ghost', onclick: () => void copyText(`${webMode ? location.origin : ''}${hook.webhookUrl}`, 'địa chỉ webhook') }, 'Sao chép URL')),
+      h('td', {}, h('button', { class: 'btn ghost', onclick: () => void copyText(hook.token, 'token') }, 'Sao chép token')),
+      h('td', {}, h('button', { class: 'btn ghost', onclick: async () => {
+        const r = await api.rotateWebhookToken(hook.id);
+        if (!r.ok) { hookMsg.className = 'msg err'; hookMsg.textContent = r.error; return; }
+        hookMsg.className = 'msg'; hookMsg.textContent = `Đã xoay token ${hook.name} — token cũ không còn dùng được.`;
+        void render();
+      } }, 'Xoay token')))))),
+    hookMsg);
   const f = {
     kind: h('select', {}, h('option', { value: 'openai-compat-text' }, 'Văn bản (chat-completions)'), h('option', { value: 'fal-video' }, 'Video (fal.ai)'), h('option', { value: 'gemini-omni-video' }, 'Video (Gemini Omni)'), h('option', { value: 'fal-image' }, 'Ảnh (fal.ai)'), h('option', { value: 'fal-nano-banana' }, 'Ảnh Nano Banana (fal.ai)')),
     pmp: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD/megapixel (để trống = giá niêm yết của flux/schnell)' }),
@@ -443,6 +493,7 @@ async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLEl
         h('table', {}, h('tbody', {}, ...list.map((p) => h('tr', {}, h('td', {}, p.label), h('td', {}, p.kind === 'openai-compat-text' ? 'văn bản' : p.kind === 'fal-image' || p.kind === 'fal-nano-banana' ? 'ảnh' : 'video'), h('td', {}, p.model), h('td', {}, p.baseUrl),
           h('td', {}, h('button', { class: 'btn ghost', onclick: async () => { await api.removeProvider(p.id); void render(); } }, 'Xoá')))))),
       h('div', { class: 'hint mt10' }, 'Khoá API được gửi một lần tới tiến trình chính, mã hoá bằng kho khoá hệ điều hành và không bao giờ đọc ngược lại ra giao diện.')),
+    webhookCard,
     h('div', { class: 'card' }, h('h2', {}, 'Thêm nhà cung cấp'),
       h('div', { class: 'grid' }, field('Loại', f.kind), field('Mã', f.id), field('Tên', f.label), field('Địa chỉ API', f.baseUrl, 'Phải là https.'), field('Model', f.model, 'fal: mã endpoint của model, lấy từ trang model.'), field('Khoá API', f.key),
         field('Giới hạn request/phút', f.rpm), field('Giá vào (USD/1M token)', f.pin), field('Giá ra (USD/1M token)', f.pout),

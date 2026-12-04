@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ProviderError, falVideo, usd } from '../src/index.ts';
+import { NoProviderError, ProviderError, Registry, falVideo, usd } from '../src/index.ts';
 
 let close: (() => Promise<void>) | undefined;
 afterEach(async () => { await close?.(); close = undefined; });
@@ -120,6 +120,27 @@ describe('fal presets', () => {
   });
 });
 
+describe('cheapest routing skips providers that cannot serve the call', () => {
+  it('a 5 s batch routes past Veo to Kling; with Veo alone cheapest() throws NoProviderError', () => {
+    const reg = new Registry();
+    reg.register(falVideo({ id: 'veo', label: 'veo', apiKey: 'k', model: 'fal-ai/veo3.1/lite', preset: 'veo-3.1-lite', baseUrl: 'http://x' }));
+    reg.register(falVideo({ id: 'kling', label: 'kling', apiKey: 'k', model: 'fal-ai/kling-video/v3/standard/text-to-video', preset: 'kling-v3-standard', baseUrl: 'http://x' }));
+    const five = { ...video, durationSec: 5 };
+    expect(reg.route(five, 'cheapest').map((p) => p.id)).toEqual(['kling']);
+    expect(reg.cheapest(five).provider.id).toBe('kling');
+    expect(reg.cheapest(five).cost).toBe(usd(5 * 0.084));
+    // 8 s: Veo Lite ($0.05/s audio) is cheaper than Kling silent ($0.084/s).
+    expect(reg.cheapest({ ...video, durationSec: 8 }).provider.id).toBe('veo');
+    expect(reg.cheapest({ ...video, durationSec: 8 }).cost).toBe(usd(8 * 0.05));
+    const alone = new Registry();
+    alone.register(falVideo({ id: 'veo', label: 'veo', apiKey: 'k', model: 'fal-ai/veo3.1/lite', preset: 'veo-3.1-lite', baseUrl: 'http://x' }));
+    expect(alone.route(five, 'cheapest')).toEqual([]);
+    expect(() => alone.cheapest(five)).toThrow(NoProviderError);
+    // Priority routing is unchanged: it still lists every kind-matching provider.
+    expect(reg.route(five, 'priority').map((p) => p.id)).toEqual(['veo', 'kling']);
+  });
+});
+
 describe('fal listed prices and errors', () => {
   const noPrice = (extra: object) => falVideo({ id: 'fal', label: 'fal', apiKey: 'k', model: 'x', baseUrl: 'http://x', ...extra } as any);
   it('uses the listed price when none is given: Kling $0.084/s, Wan $0.10 (720p) or $0.15 (1080p)', () => {
@@ -132,9 +153,9 @@ describe('fal listed prices and errors', () => {
   it('an explicit price always wins', () => {
     expect(noPrice({ preset: 'wan-v2.7', model: 'fal-ai/wan/v2.7/text-to-video', usdPerSecond: 0.2 }).estimate(video)).toBe(usd(1));
   });
-  it('refuses to guess: other model, or audio switched on, needs an explicit price', () => {
+  it('refuses to guess: another model needs an explicit price; audio-on Kling is priced from the preset ($0.126/s)', () => {
     expect(() => noPrice({ preset: 'kling-v3-standard', model: 'fal-ai/kling-video/v3/pro/text-to-video' })).toThrow(/no price known/);
-    expect(() => noPrice({ preset: 'kling-v3-standard', model: 'fal-ai/kling-video/v3/standard/text-to-video', extraInput: { generate_audio: true } })).toThrow(/no price known/);
+    expect(noPrice({ preset: 'kling-v3-standard', model: 'fal-ai/kling-video/v3/standard/text-to-video', extraInput: { generate_audio: true } }).estimate(video)).toBe(usd(5 * 0.126));
     expect(() => noPrice({})).toThrow(/no price known/);
   });
   it('rejects an over-long prompt locally', async () => {

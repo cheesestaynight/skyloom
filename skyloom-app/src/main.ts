@@ -3,7 +3,7 @@ import { MAX_IDEAS_FILE_BYTES, parseIdeasFile } from './ideas.ts';
 import type { QueueEvent } from 'skyloom-core';
 import { createDemoApi } from './demoApi.ts';
 import { createWebApi } from './webApi.ts';
-import type { BatchOutcome, BatchRequest, ProviderInput, SkyloomApi } from './shared/api.ts';
+import type { BatchOutcome, BatchRequest, EstimateResult, ProviderInput, SkyloomApi } from './shared/api.ts';
 
 const webMode = document.querySelector('meta[name="skyloom-mode"]')?.getAttribute('content') === 'web'; // set by the web server
 const api: SkyloomApi = window.skyloom ?? (webMode ? createWebApi() : createDemoApi());
@@ -61,6 +61,9 @@ async function batchView(): Promise<HTMLElement> {
   ideas.addEventListener('drop', (e) => { e.preventDefault(); void importFile(e.dataTransfer?.files[0]); });
   const mode = h('select', {}, h('option', { value: 'video' }, 'Video'), h('option', { value: 'image' }, 'Ảnh'));
   const dur = h('input', { type: 'number', min: 1, max: 120, value: 8 });
+  // A Veo provider is registered: warn that Veo only makes 4/6/8 s clips and never 1:1. The free number input stays; the server-side check remains the enforcer.
+  const hasVeo = (await api.listProviders()).some((p) => p.kind === 'fal-video' && !!p.preset && p.preset.startsWith('veo-3.1'));
+  const durField = field('Độ dài (giây)', dur, hasVeo ? 'Veo chỉ làm clip 4/6/8 giây; tỉ lệ 1:1 không hỗ trợ' : undefined);
   const aspect = h('select', {}, ...['9:16', '16:9', '1:1'].map((a) => h('option', { value: a }, a)));
   const res = h('select', {}, h('option', { value: '720p' }, '720p'), h('option', { value: '1080p' }, '1080p'));
   const budget = h('input', { type: 'number', min: 0, step: 0.5, value: 1 });
@@ -127,16 +130,26 @@ async function batchView(): Promise<HTMLElement> {
   });
   window.addEventListener('pagehide', off, { once: true });
 
-  estBtn.addEventListener('click', async () => {
-    const r = await api.estimate(request());
+  /** Main quote (cheapest servable provider) plus one line per registered video provider: its price and audio assumption, or why it cannot serve this batch. */
+  function showEstimate(r: EstimateResult): void {
     estimateBox.className = `estimate${r.ok ? '' : ' err'}`;
-    estimateBox.textContent = r.ok ? `${r.text}${r.total / 1e6 > request().budgetUsd ? ' — vượt ngân sách, các mục cuối sẽ bị bỏ qua.' : ''}` : r.error;
-  });
+    estimateBox.replaceChildren();
+    if (!r.ok) { estimateBox.textContent = r.error; return; }
+    const req = request();
+    estimateBox.append(document.createTextNode(`${r.text}${r.total / 1e6 > req.budgetUsd ? ' — vượt ngân sách, các mục cuối sẽ bị bỏ qua.' : ''}`));
+    for (const row of r.breakdown ?? []) {
+      estimateBox.append(h('div', {}, row.unavailable !== undefined
+        ? `${row.label}: — (${row.unavailable})`
+        : `${row.label}: ${usdText(row.perItem)}/clip (${req.durationSec}s × ${usdText(row.perSecond ?? 0)}/s${row.audio === true ? ', có tiếng' : row.audio === false ? ', không tiếng' : ''})`));
+    }
+  }
+
+  estBtn.addEventListener('click', async () => { showEstimate(await api.estimate(request())); });
   runBtn.addEventListener('click', async () => {
     const req = request();
     const est = await api.estimate(req);
-    if (!est.ok) { estimateBox.className = 'estimate err'; estimateBox.textContent = est.error; return; }
-    estimateBox.className = 'estimate'; estimateBox.textContent = est.text;
+    if (!est.ok) { showEstimate(est); return; }
+    showEstimate(est);
     rows.clear(); list.replaceChildren(); summary.textContent = '';
     // One row per generated image: with N images per idea the rows run flat in the same order
     // runBatch returns items, so each outcome lands on its own row.
@@ -170,7 +183,7 @@ async function batchView(): Promise<HTMLElement> {
     h('div', { class: 'card' }, h('h2', {}, 'Ý tưởng'), ideas,
       h('div', { class: 'row' }, h('label', { class: 'btn ghost filebtn' }, 'Nhập từ file .txt / .csv', fileInput), fileNote),
       h('div', { class: 'grid mt12' },
-        field('Tạo', mode), field('Độ dài (giây)', dur), field('Tỉ lệ', aspect), field('Độ nét', res),
+        field('Tạo', mode), durField, field('Tỉ lệ', aspect), field('Độ nét', res),
         field('Ngân sách tối đa (USD)', budget, 'Dừng cứng khi chạm trần.'), field('Chọn nhà cung cấp', strategy),
         countField, refField),
       refNote,
@@ -269,7 +282,7 @@ async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLEl
     h('div', { class: 'card' }, h('h2', {}, 'Thêm nhà cung cấp'),
       h('div', { class: 'grid' }, field('Loại', f.kind), field('Mã', f.id), field('Tên', f.label), field('Địa chỉ API', f.baseUrl, 'Phải là https.'), field('Model', f.model, 'fal: mã endpoint của model, lấy từ trang model.'), field('Khoá API', f.key),
         field('Giới hạn request/phút', f.rpm), field('Giá vào (USD/1M token)', f.pin), field('Giá ra (USD/1M token)', f.pout),
-        field('Mẫu model video', f.preset, 'Mẫu quyết định tên tham số và độ dài hỗ trợ. Chọn mẫu sẽ điền gợi ý vào ô Model.'), field('Số giây tính tiền mỗi clip', f.fixed, 'Chỉ khi model luôn làm clip cùng độ dài: app dùng số này để báo giá và giữ trần ngân sách.'), field('Giá mỗi megapixel ảnh (USD)', f.pmp, 'fal flux/schnell: $0.003 mỗi megapixel (niêm yết 17/10/2026) nên có thể để trống; model khác phải tự nhập. Ảnh 576×1024 ≈ 0,59 megapixel.'), field('Giá mỗi ảnh Nano Banana (USD)', f.pimg, 'Nano Banana: $0,0398/ảnh; Pro: $0,15/ảnh (niêm yết 4/12/2026) nên có thể để trống; model khác phải tự nhập. Model mặc định là fal-ai/nano-banana; nhập fal-ai/nano-banana-pro để dùng Pro.'), field('Giá mỗi giây video (USD)', f.usdPerSecond, 'App dùng số này để báo giá và giữ trần ngân sách. Với mẫu fal (Kling v3 Standard tắt âm thanh: $0.084; Wan 2.7: $0.10 ở 720p, $0.15 ở 1080p) có thể để trống để dùng giá niêm yết; nếu đổi model hoặc bật âm thanh thì phải tự nhập.'),
+        field('Mẫu model video', f.preset, 'Mẫu quyết định tên tham số và độ dài hỗ trợ. Chọn mẫu sẽ điền gợi ý vào ô Model.'), field('Số giây tính tiền mỗi clip', f.fixed, 'Chỉ khi model luôn làm clip cùng độ dài: app dùng số này để báo giá và giữ trần ngân sách.'), field('Giá mỗi megapixel ảnh (USD)', f.pmp, 'fal flux/schnell: $0.003 mỗi megapixel (niêm yết 17/10/2026) nên có thể để trống; model khác phải tự nhập. Ảnh 576×1024 ≈ 0,59 megapixel.'), field('Giá mỗi ảnh Nano Banana (USD)', f.pimg, 'Nano Banana: $0,0398/ảnh; Pro: $0,15/ảnh (niêm yết 4/12/2026) nên có thể để trống; model khác phải tự nhập. Model mặc định là fal-ai/nano-banana; nhập fal-ai/nano-banana-pro để dùng Pro.'), field('Giá mỗi giây video (USD)', f.usdPerSecond, 'App dùng số này để báo giá và giữ trần ngân sách. Với mẫu fal có thể để trống để dùng giá niêm yết: Kling v3 Standard $0.084/s tắt tiếng, $0.126/s có tiếng; Wan 2.7 $0.10 ở 720p, $0.15 ở 1080p; Veo 3.1 Lite 720p $0.05 có tiếng / $0.03 không tiếng, 1080p $0.08/$0.05; Veo 3.1 Fast $0.15/$0.10; Veo 3.1 Standard $0.40/$0.20. Veo mặc định có tiếng — để trống ô này và tham số bổ sung để dùng giá niêm yết; đặt tham số bổ sung {"generate_audio": false} để tắt tiếng, giá tự đổi theo. Đổi model khác thì phải tự nhập.'),
         field('Tham số bổ sung (JSON)', f.extra, 'Tham số riêng của model, gộp vào request. Mặc định app gửi prompt, duration, aspect_ratio, resolution.')),
       h('div', { class: 'row' }, save), msg),
     h('div', { class: 'note' }, list.some((p) => p.kind !== 'openai-compat-text') ? 'Đã có nhà cung cấp video. Tên tham số và dạng kết quả khác nhau theo từng model: hãy chạy thử một lô nhỏ trước. Gemini Omni nhận tỉ lệ (9:16 hoặc 16:9) và độ nét từ lô, nhưng không cho chọn độ dài clip: ô "độ dài" chỉ dùng để báo giá, nên hãy điền "Số giây tính tiền mỗi clip" theo độ dài thực tế bạn thấy.' : demo ? 'Chưa có nhà cung cấp video. Chế độ chạy thử dùng nhà cung cấp giả để bạn xem trọn luồng.' : 'Chưa có nhà cung cấp video nên chưa chạy được lô thật. Hãy thêm một nhà cung cấp loại "Video (fal.ai)" hoặc "Video (Gemini Omni)".'));

@@ -134,14 +134,15 @@ describe('fal video provider', () => {
     expect(validateProvider(fal({ extraInput: [] as any }))).toMatch(/JSON/);
   });
 
-  it('a preset with listed prices needs no price; changing the model or enabling Kling audio does', async () => {
+  it('a preset with listed prices needs no price; changing the model does, enabling Kling audio does not', async () => {
     const { usdPerSecond: _u, ...base } = fal();
     const wan = { ...base, preset: 'wan-v2.7', model: 'fal-ai/wan/v2.7/text-to-video' };
     expect(validateProvider(wan)).toBeUndefined();
     expect(validateProvider({ ...wan, model: 'fal-ai/wan/v2.7/other' })).toMatch(/giá/);
     const kling = { ...base, preset: 'kling-v3-standard', model: 'fal-ai/kling-video/v3/standard/text-to-video' };
     expect(validateProvider(kling)).toBeUndefined();
-    expect(validateProvider({ ...kling, extraInput: { generate_audio: true } })).toMatch(/giá/);
+    // Audio-on Kling is priced from the preset ($0.126/s), so no manual price is needed for it either.
+    expect(validateProvider({ ...kling, extraInput: { generate_audio: true } })).toBeUndefined();
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     await s.saveProvider(wan);
@@ -195,6 +196,61 @@ describe('fal video provider', () => {
     expect(await s.estimate(req({ durationSec: 2 }))).toMatchObject({ ok: false, error: expect.stringContaining('3–15') });
     expect(await s.run(req({ durationSec: 20 }))).toMatchObject({ error: expect.stringContaining('3–15') });
     expect(await s.estimate(req({ durationSec: 8 }))).toMatchObject({ ok: true });
+  });
+});
+
+describe('veo video provider', () => {
+  const base: ProviderInput = { id: 'fal-veo', label: 'veo', kind: 'fal-video', baseUrl: '', model: 'fal-ai/veo3.1/lite', apiKey: 'fal-secret' };
+  const lite = (over: Partial<ProviderInput> = {}): ProviderInput => ({ ...base, id: 'veo-lite', label: 'Veo 3.1 Lite', preset: 'veo-3.1-lite', ...over });
+  const fast = (over: Partial<ProviderInput> = {}): ProviderInput => ({ ...base, id: 'veo-fast', label: 'Veo 3.1 Fast', preset: 'veo-3.1-fast', model: 'fal-ai/veo3.1/fast', ...over });
+  const kling = (over: Partial<ProviderInput> = {}): ProviderInput => ({ ...base, id: 'kling', label: 'Kling', preset: 'kling-v3-standard', model: 'fal-ai/kling-video/v3/standard/text-to-video', ...over });
+
+  it('listed prices need no price; wrong model needs one; silent extraInput is still listed', async () => {
+    expect(validateProvider(lite())).toBeUndefined();
+    expect(validateProvider(fast())).toBeUndefined();
+    expect(validateProvider(lite({ model: 'fal-ai/veo3.1/other' }))).toMatch(/giá/);
+    expect(validateProvider(lite({ extraInput: { generate_audio: false } }))).toBeUndefined();
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config });
+    expect((await s.saveProvider(lite())).ok).toBe(true);
+    expect(await s.estimate(req({ ideas: ['a'], durationSec: 8, resolution: '720p' }))).toMatchObject({ ok: true, perItem: 400_000 }); // 8 s × $0.05 audio
+    expect(await s.estimate(req({ ideas: ['a'], durationSec: 8, resolution: '1080p' }))).toMatchObject({ ok: true, perItem: 640_000 }); // 8 s × $0.08 audio
+  });
+
+  it('duration/aspect rules: 5 s and 1:1 rejected for Veo-only; Kling+Veo passes at 5 s and quotes Kling', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config });
+    await s.saveProvider(lite());
+    expect(await s.estimate(req({ durationSec: 5 }))).toMatchObject({ ok: false, error: expect.stringContaining('4, 6 hoặc 8 giây') });
+    expect(await s.run(req({ durationSec: 5 }))).toMatchObject({ error: expect.stringContaining('4, 6 hoặc 8 giây') });
+    expect(await s.estimate(req({ aspect: '1:1' }))).toMatchObject({ ok: false, error: expect.stringContaining('9:16') });
+    expect(await s.estimate(req({ durationSec: 8 }))).toMatchObject({ ok: true });
+    await s.saveProvider(kling());
+    expect(await s.estimate(req({ durationSec: 5 }))).toMatchObject({ ok: true, perItem: 420_000 }); // 5 s × $0.084 Kling silent
+    expect(await s.estimate(req({ aspect: '1:1', durationSec: 8 }))).toMatchObject({ ok: true, perItem: 672_000 }); // Kling serves 1:1
+  });
+
+  it('estimate quotes every video provider: cheapest is Lite at 720p, and a 5 s batch marks both Veo rows unavailable', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config });
+    await s.saveProvider(kling());
+    await s.saveProvider(fast());
+    await s.saveProvider(lite());
+    const est = await s.estimate(req({ ideas: ['a'], durationSec: 8, resolution: '720p' }));
+    expect(est).toMatchObject({ ok: true, perItem: 400_000, total: 400_000 });
+    const bd = (est as any).breakdown;
+    expect(bd.map((r: any) => r.provider)).toEqual(['kling', 'veo-fast', 'veo-lite']); // registration order
+    expect(bd.map((r: any) => r.perItem)).toEqual([672_000, 1_200_000, 400_000]); // Kling silent 8×$0.084; Fast audio 8×$0.15; Lite audio 8×$0.05
+    expect(bd.map((r: any) => r.audio)).toEqual([false, true, true]);
+    expect(bd.map((r: any) => r.perSecond)).toEqual([84_000, 150_000, 50_000]);
+    expect(bd.every((r: any) => r.unavailable === undefined)).toBe(true);
+    const five = await s.estimate(req({ ideas: ['a'], durationSec: 5, resolution: '720p' }));
+    expect(five).toMatchObject({ ok: true, perItem: 420_000 }); // Kling wins the 5 s batch
+    const bd5 = (five as any).breakdown;
+    expect(bd5[0]).toMatchObject({ provider: 'kling', perItem: 420_000 });
+    expect(bd5[0].unavailable).toBeUndefined();
+    expect(bd5[1].unavailable).toMatch(/4\/6\/8/);
+    expect(bd5[2].unavailable).toMatch(/4\/6\/8/);
   });
 });
 

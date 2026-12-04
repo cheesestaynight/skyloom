@@ -3,13 +3,14 @@ import { readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { extname, join } from 'node:path';
+import { getRecipe } from 'skyloom-core';
 import { SkyloomService, validateBatch } from '../src/service.ts';
 import type { ServiceOptions } from '../src/service.ts';
 import type { AppInfo, BatchOutcome, BatchRequest, DraftRequest, ProviderInput, QueueJob } from '../src/shared/api.ts';
 import { runToFolder } from '../electron/batchRun.ts';
 import type { DownloadOptions } from '../electron/download.ts';
 import { listHistory, readFirstFrame, RUN_ID } from '../electron/history.ts';
-import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonQueueStore } from '../electron/stores.ts';
+import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonPendingStore, jsonQueueStore } from '../electron/stores.ts';
 import type { createAuth } from './auth.ts';
 import { createLimiter, parseCookies } from './auth.ts';
 import { aesCipher } from './crypto.ts';
@@ -49,6 +50,7 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
     config: jsonConfigStore(cfgDir),
     queue: jsonQueueStore(o.dataDir),
     ledger: jsonLedgerStore(o.dataDir),
+    pending: jsonPendingStore(o.dataDir),
     firstFrameReader: (ref) => readFirstFrame(runsDir, ref),
     onEvent: broadcast,
     // The queue worker runs each batch to its run folder; the wrapper also keeps
@@ -65,6 +67,7 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
   });
   const ipLimiter = createLimiter(8);
   const globalLimiter = createLimiter(60); // blunts a spread-out guessing attempt that rotates client addresses
+  const webhookLimiter = createLimiter(10, 60_000); // 10 webhook calls per recipe per minute, counted after the token checks out
   let indexHtml: string | undefined;
 
   const clientId = (req: IncomingMessage): string => {
@@ -167,6 +170,22 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
       return json(req, res, 200, { ok: true }, { 'set-cookie': `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isHttps(req) ? '; Secure' : ''}` });
     }
 
+    // ---- public webhook (step 6): POST /webhook/<recipe> — creates a QUOTED but
+    // UNAPPROVED pending batch. It never enqueues or runs: the owner approves it in
+    // the UI. One token per recipe (Bearer), constant-time check, no hint which part failed.
+    const webhookMatch = method === 'POST' ? /^\/webhook\/([A-Za-z0-9][A-Za-z0-9-]{0,39})$/.exec(path) : null;
+    if (webhookMatch) {
+      const recipeId = webhookMatch[1]!;
+      if (!getRecipe(recipeId)) return json(req, res, 404, { error: 'Không tìm thấy công thức.' });
+      const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
+      if (!token || !(await service.verifyWebhookToken(recipeId, token))) return json(req, res, 401, { error: 'Token webhook không hợp lệ.' });
+      if (webhookLimiter.blocked(recipeId)) return json(req, res, 429, { error: 'Quá nhiều yêu cầu, thử lại sau một phút.' }, { 'retry-after': '60' });
+      webhookLimiter.fail(recipeId);
+      const created = await service.createPending(recipeId, await readJson(req));
+      if (!created.ok) return json(req, res, 400, { error: created.error });
+      return json(req, res, 202, { ok: true, pendingId: created.pending.id, recipe: recipeId, status: 'awaiting-approval', estimate: created.pending.estimate });
+    }
+
     // ---- everything below needs a valid session
     if (!o.auth.checkSession(parseCookies(req.headers.cookie)[COOKIE])) {
       if (method === 'GET' && (path === '/' || path === '/index.html')) { res.writeHead(302, { ...baseHeaders(req), location: '/login', 'cache-control': 'no-store' }); return void res.end(); }
@@ -181,6 +200,8 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
       if (path.startsWith('/media/')) return serveMedia(req, res, path, url.searchParams);
       if (path === '/api/info') return json(req, res, 200, { mode: 'web', secureKeys: true } satisfies AppInfo);
       if (path === '/api/providers') return json(req, res, 200, await service.listProviders());
+      if (path === '/api/webhooks') return json(req, res, 200, await service.listWebhooks());
+      if (path === '/api/pending') return json(req, res, 200, await service.listPending());
       if (path === '/api/history') return json(req, res, 200, await listHistory(runsDir));
       if (path === '/api/queue') return json(req, res, 200, await service.listQueue());
       if (path === '/api/spend') return json(req, res, 200, await service.spend());
@@ -202,6 +223,19 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
       if (path === '/api/providers/remove') { const b = (await readJson(req)) as { id?: unknown }; await service.removeProvider(String(b.id ?? '')); return json(req, res, 200, { ok: true }); }
       if (path === '/api/estimate') return json(req, res, 200, await service.estimate((await readJson(req)) as BatchRequest));
       if (path === '/api/draft') return json(req, res, 200, await service.draftBatch((await readJson(req)) as DraftRequest));
+      const rotateMatch = /^\/api\/webhooks\/([A-Za-z0-9][A-Za-z0-9-]{0,39})\/rotate$/.exec(path);
+      if (rotateMatch) {
+        const r = await service.rotateWebhookToken(rotateMatch[1]!);
+        if (!r.ok) return json(req, res, 404, { error: r.error });
+        return json(req, res, 200, r);
+      }
+      const pendingMatch = /^\/api\/pending\/([^/]+)\/(approve|reject)$/.exec(path);
+      if (pendingMatch) {
+        const id = decodeURIComponent(pendingMatch[1]!);
+        const r = pendingMatch[2] === 'approve' ? await service.approvePending(id) : await service.rejectPending(id);
+        if (!r.ok) return json(req, res, 'notFound' in r && r.notFound ? 404 : 400, { error: r.error });
+        return json(req, res, 200, r);
+      }
       if (path === '/api/cancel') { await service.cancel(); return json(req, res, 200, { ok: true }); }
       if (path === '/api/queue/cancel') {
         const b = (await readJson(req)) as { id?: unknown };

@@ -4,7 +4,7 @@ import type { Aspect, QueueEvent, Strategy } from 'skyloom-core';
 export interface ProviderConfig {
   id: string;
   label: string;
-  kind: 'openai-compat-text' | 'fal-video' | 'gemini-omni-video' | 'fal-image';
+  kind: 'openai-compat-text' | 'fal-video' | 'gemini-omni-video' | 'fal-image' | 'fal-nano-banana';
   /** For fal-video, empty means the default https://queue.fal.run. */
   baseUrl: string;
   model: string;
@@ -15,6 +15,8 @@ export interface ProviderConfig {
   usdPerSecond?: number;
   /** fal-image: USD per megapixel of output. Optional only for the default model (fal-ai/flux/schnell). */
   usdPerMegapixel?: number;
+  /** fal-nano-banana: USD per image. Optional only for the listed models (classic $0.0398, Pro $0.15). */
+  usdPerImage?: number;
   /** gemini-omni-video: seconds billed per clip when the model makes fixed-length clips. */
   fixedSeconds?: number;
   /** fal-video: built-in model preset id (request shape and allowed durations). Empty = generic shape. */
@@ -35,6 +37,10 @@ export interface BatchRequest {
   expandWithText: boolean;
   budgetUsd: number;
   strategy: Strategy;
+  /** Image batches only: images made per idea. Default 1, max 10. */
+  imagesPerIdea?: number;
+  /** Image batches only: reference images for image-to-image (public https URLs or base64 data URIs). */
+  referenceImages?: string[];
 }
 export type EstimateResult = { ok: true; perItem: number; total: number; text: string } | { ok: false; error: string };
 

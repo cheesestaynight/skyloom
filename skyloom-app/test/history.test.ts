@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { listHistory, runDir, runIdToDate } from '../electron/history.ts';
+import { listHistory, readFirstFrame, runDir, runIdToDate } from '../electron/history.ts';
 
 let base: string;
 beforeEach(async () => { base = await mkdtemp(join(tmpdir(), 'sky-h-')); });
@@ -42,5 +42,29 @@ describe('runDir', () => {
     expect(runDir('/b', '2026-10-17T06-28-31-123Z')).toBe(join('/b', '2026-10-17T06-28-31-123Z'));
     for (const bad of ['..', '../x', '/etc', '2026-10-17T06-28-31-123Z/../..', '', 5, null]) expect(runDir('/b', bad)).toBeUndefined();
     expect(runIdToDate('2026-10-17T06-28-31-123Z')).toBe('2026-10-17T06:28:31.123Z');
+  });
+});
+
+describe('readFirstFrame', () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  const seed = async () => {
+    await mkdir(join(base, '2026-12-04T10-00-00-000Z', 'images'), { recursive: true });
+    await writeFile(join(base, '2026-12-04T10-00-00-000Z', 'images', '001.png'), png);
+  };
+  it('reads a saved still as a data URI with its file name', async () => {
+    await seed();
+    const r = await readFirstFrame(base, { runId: '2026-12-04T10-00-00-000Z', file: 'images/001.png' });
+    expect(r).toEqual({ ok: true, dataUri: `data:image/png;base64,${png.toString('base64')}`, name: '001.png' });
+  });
+  it('rejects bad run ids, traversal, non-images and missing files', async () => {
+    await seed();
+    for (const ref of [
+      { runId: '..', file: 'images/001.png' },
+      { runId: '2026-12-04T10-00-00-000Z', file: '../../etc/passwd' },
+      { runId: '2026-12-04T10-00-00-000Z', file: 'images/001.mp4' },
+      { runId: '2026-12-04T10-00-00-000Z', file: 'batch.json' },
+      { runId: '2026-12-04T10-00-00-000Z', file: 'images/002.png' },
+      { runId: '2026-12-05T10-00-00-000Z', file: 'images/001.png' },
+    ]) expect(await readFirstFrame(base, ref)).toMatchObject({ ok: false });
   });
 });

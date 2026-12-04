@@ -1,6 +1,6 @@
-import { Budget, JobQueue, NoProviderError, Registry, estimateBatch, mockProvider, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falNanoBanana, falPreset, falVideo, presetCanPrice, geminiOmniVideo, openAiCompatText, runBatch, usd, validateReferenceImages } from 'skyloom-core';
-import type { BatchSpec, QueueEvent } from 'skyloom-core';
-import type { BatchOutcome, BatchRequest, EstimateResult, ItemOutcome, ProviderConfig, ProviderInput } from './shared/api.ts';
+import { Budget, JobQueue, NoProviderError, Registry, estimateBatch, mockProvider, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falNanoBanana, falPreset, falVideo, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateReferenceImages } from 'skyloom-core';
+import type { BatchSpec, QueueEvent, VideoCall } from 'skyloom-core';
+import type { BatchOutcome, BatchRequest, BreakdownRow, EstimateResult, ItemOutcome, ProviderConfig, ProviderInput } from './shared/api.ts';
 
 export interface KeyStore {
   get(id: string): Promise<string | undefined>;
@@ -179,8 +179,13 @@ export class SkyloomService {
   async #durationProblem(r: BatchRequest): Promise<string | undefined> {
     if (r.mode === 'image') return undefined; // stills have no duration
     const all = (await this.#o.config.load()).filter((c) => c.kind === 'fal-video' || c.kind === 'gemini-omni-video');
-    // Google documents only 9:16 and 16:9 for Omni, so a 1:1 batch could never succeed with Omni alone.
-    if (all.length > 0 && all.every((c) => c.kind === 'gemini-omni-video') && r.aspect === '1:1') return 'Gemini Omni chỉ hỗ trợ tỉ lệ 9:16 và 16:9.';
+    // A 1:1 batch can never succeed when no registered video provider takes 1:1
+    // (Omni and Veo only list 9:16/16:9; a preset without an aspect allowlist is assumed to take any).
+    if (all.length > 0 && r.aspect === '1:1' && all.every((c) => {
+      if (c.kind === 'gemini-omni-video') return true;
+      const pr = c.preset ? falPreset(c.preset) : undefined;
+      return !!pr?.aspects && !pr.aspects.includes('1:1');
+    })) return 'Tỉ lệ 1:1 không được nhà cung cấp video đã thêm hỗ trợ (chỉ 9:16 và 16:9).';
     // Omni takes whole seconds from 3 to 15 (response_format.duration); a batch outside that fails every item.
     const omni = all.some((c) => c.kind === 'gemini-omni-video');
     const omniOk = omni && Number.isInteger(r.durationSec) && r.durationSec >= 3 && r.durationSec <= 15;
@@ -191,19 +196,64 @@ export class SkyloomService {
     }
     const ok = omniOk || video.some((c) => {
       const pr = c.preset ? falPreset(c.preset) : undefined;
-      return !pr || (Number.isInteger(r.durationSec) && r.durationSec >= pr.seconds[0] && r.durationSec <= pr.seconds[1]);
+      // A preset with discrete durations (Veo: 4/6/8 s) serves only those; otherwise its range applies.
+      return !pr || (Number.isInteger(r.durationSec) && (pr.durations ? pr.durations.includes(r.durationSec) : r.durationSec >= pr.seconds[0] && r.durationSec <= pr.seconds[1]));
     });
     if (ok) return undefined;
-    const ranges = video.map((c) => falPreset(c.preset ?? '')).filter((x) => x !== undefined).map((x) => `${x.label}: ${x.seconds[0]}–${x.seconds[1]} giây`).join('; ');
+    const ranges = video.map((c) => falPreset(c.preset ?? '')).filter((x) => x !== undefined).map((x) => `${x.label}: ${presetDurationText(x, 'hoặc')} giây`).join('; ');
     return `Độ dài ${r.durationSec} giây không được nhà cung cấp video đã thêm hỗ trợ (${ranges}${omni ? '; Gemini Omni: 3–15 giây' : ''}).`;
+  }
+
+  /** Effective audio setting, only when this provider's listed price actually depends on it. */
+  #audioRow(cfg: ProviderConfig | undefined, resolution: '720p' | '1080p'): { audio: boolean } | undefined {
+    if (!cfg || cfg.kind !== 'fal-video' || !cfg.preset) return undefined;
+    const pr = falPreset(cfg.preset);
+    if (!pr) return undefined;
+    const on = presetUsdPerSecond(pr, cfg.model, { ...cfg.extraInput, generate_audio: true }, resolution);
+    const off = presetUsdPerSecond(pr, cfg.model, { ...cfg.extraInput, generate_audio: false }, resolution);
+    if (on === undefined || off === undefined || on === off) return undefined;
+    const audio = cfg.extraInput?.generate_audio ?? pr.fields.generate_audio ?? true;
+    return typeof audio === 'boolean' ? { audio } : undefined;
+  }
+
+  /** Short Vietnamese reason a video provider cannot serve this batch, for the quote breakdown. */
+  #unservableReason(cfg: ProviderConfig | undefined, spec: BatchSpec): string | undefined {
+    if (!cfg || cfg.kind !== 'fal-video' || !cfg.preset) return undefined;
+    const pr = falPreset(cfg.preset);
+    if (!pr) return undefined;
+    if (pr.durations && !pr.durations.includes(spec.video.durationSec)) return `Veo chỉ làm ${pr.durations.join('/')} giây`;
+    if (pr.aspects && !pr.aspects.includes(spec.video.aspect)) return `không hỗ trợ tỉ lệ ${spec.video.aspect}`;
+    if (pr.resolutions && !pr.resolutions.includes(spec.video.resolution)) return `không hỗ trợ độ nét ${spec.video.resolution}`;
+    return undefined;
+  }
+
+  /** Price the same media call against every registered video provider, in registration order. A provider that cannot serve it shows why instead of a price. */
+  async #breakdown(registry: Registry, spec: BatchSpec): Promise<BreakdownRow[]> {
+    const configs = new Map((await this.#o.config.load()).map((c) => [c.id, c]));
+    const probe = spec.ideas[0] ?? '';
+    const mediaCall: VideoCall = { kind: 'video', prompt: probe, ...spec.video };
+    // Text expansion costs the same whatever video provider runs, so it is added to every row for comparability.
+    const text = spec.expandWithText ? registry.cheapest({ kind: 'text', prompt: probe }).cost : 0;
+    return registry.list().filter((p) => p.kinds.includes('video')).map((p) => {
+      try {
+        const videoCost = p.estimate(mediaCall);
+        const perItem = videoCost + text;
+        return { provider: p.id, label: p.label, perItem, total: perItem * spec.ideas.length, perSecond: Math.round(videoCost / spec.video.durationSec), ...this.#audioRow(configs.get(p.id), spec.video.resolution) };
+      } catch (err) {
+        return { provider: p.id, label: p.label, perItem: 0, total: 0, unavailable: this.#unservableReason(configs.get(p.id), spec) ?? (err as Error).message };
+      }
+    });
   }
 
   async estimate(r: BatchRequest): Promise<EstimateResult> {
     const bad = validateBatch(r) ?? (await this.#durationProblem(r));
     if (bad) return { ok: false, error: bad };
     try {
-      const e = estimateBatch(await this.#registry(), this.#spec(r));
-      return { ok: true, ...e };
+      const registry = await this.#registry();
+      const spec = this.#spec(r);
+      const e = estimateBatch(registry, spec);
+      if (r.mode === 'image') return { ok: true, ...e };
+      return { ok: true, ...e, breakdown: await this.#breakdown(registry, spec) };
     } catch (err) {
       if (err instanceof NoProviderError) return { ok: false, error: 'Chưa có nhà cung cấp cho loại việc này. Hãy thêm ở tab "Nhà cung cấp" (video cần một nhà cung cấp video, ảnh cần một nhà cung cấp ảnh).' };
       throw err;

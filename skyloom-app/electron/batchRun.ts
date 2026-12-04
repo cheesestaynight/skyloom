@@ -16,11 +16,12 @@ export async function runToFolder(
   req: BatchRequest,
   base: string,
   dl: DownloadOptions = {},
+  opts?: { jobId?: string; signal?: AbortSignal },
 ): Promise<(BatchOutcome & { runId: string; dir: string }) | { error: string }> {
   const runId = newRunId();
   const dir = join(base, runId);
   const subdir = req.mode === 'image' ? 'images' : 'videos';
-  const out = await service.run(req, (i, bytes, mime) => saveVideoBytes(dir, i, bytes, mime, undefined, subdir));
+  const out = await service.runBatch(req, (i, bytes, mime) => saveVideoBytes(dir, i, bytes, mime, undefined, subdir), opts);
   if ('error' in out) return out;
   const saved = await downloadBatch(out, dir, { ...dl, subdir });
   await mkdir(dir, { recursive: true });

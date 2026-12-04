@@ -42,7 +42,18 @@ export interface BatchRequest {
   /** Image batches only: reference images for image-to-image (public https URLs or base64 data URIs). */
   referenceImages?: string[];
 }
-export type EstimateResult = { ok: true; perItem: number; total: number; text: string } | { ok: false; error: string };
+export type EstimateResult = { ok: true; perItem: number; total: number; text: string; breakdown?: BreakdownRow[] } | { ok: false; error: string };
+
+/** One registered video provider's price for the same batch (video batches only). `perSecond` is the video-only rate in micro-USD/s and `audio` the effective audio setting when the provider's price depends on it; both are omitted on rows that cannot serve the batch. */
+export interface BreakdownRow {
+  provider: string;
+  label: string;
+  perItem: number;
+  total: number;
+  unavailable?: string;
+  perSecond?: number;
+  audio?: boolean;
+}
 
 export interface ItemOutcome { idea: string; ok: boolean; error?: string; provider?: string; costMicro?: number; prompt?: string; mediaUrl?: string;
   /** Path of the saved video relative to the batch folder (desktop only). */

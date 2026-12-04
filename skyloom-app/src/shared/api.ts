@@ -56,6 +56,32 @@ export interface BatchRequest {
 }
 export type EstimateResult = { ok: true; perItem: number; total: number; text: string; breakdown?: BreakdownRow[] } | { ok: false; error: string };
 
+/** A chat-composer request: a brief for the LLM to draft into batch ideas. `mode`/`durationSec`/… are the batch the draft will become; `count` is how many ideas to draft (1–100). */
+export interface DraftRequest {
+  brief: string;
+  count: number;
+  mode?: 'video' | 'image' | 'chain';
+  durationSec: number;
+  aspect: Aspect;
+  resolution: '720p' | '1080p';
+  /** Drafted ideas are already full prompts, so this defaults to false; the user can still ask for one more expansion pass at run time. */
+  expandWithText?: boolean;
+  budgetUsd: number;
+  strategy: Strategy;
+  /** Image batches only: images made per idea. Default 1, max 10. */
+  imagesPerIdea?: number;
+  /** Image batches and chain batches: reference images for image-to-image. */
+  referenceImages?: string[];
+}
+/** A drafted batch, shown with its combined quote before any approval. Approving it enqueues `request` (edited ideas included) — the draft itself is never run and is not stored server-side. */
+export interface ChatDraft {
+  brief: string;
+  ideas: string[];
+  request: BatchRequest;
+  estimate: EstimateResult;
+}
+export type DraftResult = { ok: true; draft: ChatDraft } | { ok: false; error: string };
+
 /** One registered video provider's price for the same batch (video batches only). `perSecond` is the video-only rate in micro-USD/s and `audio` the effective audio setting when the provider's price depends on it; both are omitted on rows that cannot serve the batch. */
 export interface BreakdownRow {
   provider: string;
@@ -105,6 +131,8 @@ export interface SkyloomApi {
   saveProvider(p: ProviderInput): Promise<{ ok: true } | { ok: false; error: string }>;
   removeProvider(id: string): Promise<void>;
   estimate(req: BatchRequest): Promise<EstimateResult>;
+  /** Draft a batch from a brief: the LLM proposes ideas, the service quotes them. Nothing is enqueued or run. */
+  draftBatch(req: DraftRequest): Promise<DraftResult>;
   /** Enqueue a batch and wait until it finishes (it may wait behind earlier batches). */
   run(req: BatchRequest): Promise<BatchOutcome | { error: string }>;
   /** Enqueue without waiting. `position` is 1-based among queued/running batches. */

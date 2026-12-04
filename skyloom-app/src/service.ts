@@ -1,9 +1,9 @@
-import { Budget, JobQueue, NoProviderError, Registry, SpendLedger, estimateBatch, memoryLedgerStore, mockProvider, CHAIN_PROBE_IMAGE, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falNanoBanana, falPreset, falVideo, imageCall, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateFirstFrameImage, validateReferenceImages } from 'skyloom-core';
-import type { BatchSpec, LedgerStore, QueueEvent, SpendSummary, VideoCall } from 'skyloom-core';
+import { Budget, JobQueue, NoProviderError, Registry, SpendLedger, draftIdeas, estimateBatch, memoryLedgerStore, mockProvider, MAX_BRIEF_CHARS, MAX_DRAFT_COUNT, CHAIN_PROBE_IMAGE, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falNanoBanana, falPreset, falVideo, imageCall, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateFirstFrameImage, validateReferenceImages } from 'skyloom-core';
+import type { BatchSpec, Kind, LedgerStore, QueueEvent, SpendSummary, VideoCall } from 'skyloom-core';
 import { DurableBatchQueue, memoryQueueStore, newJobId } from './batchQueue.ts';
 import type { BatchRunner, QueueStore, RunnerResult } from './batchQueue.ts';
 import { FIRST_FRAME_FILE_RE, RUN_ID_RE } from './shared/api.ts';
-import type { BatchOutcome, BatchRequest, BreakdownRow, EnqueueResult, EstimateResult, FirstFrameRef, ItemOutcome, ProviderConfig, ProviderInput, QueueJob, SpendStatus } from './shared/api.ts';
+import type { BatchOutcome, BatchRequest, BreakdownRow, ChatDraft, DraftRequest, DraftResult, EnqueueResult, EstimateResult, FirstFrameRef, ItemOutcome, ProviderConfig, ProviderInput, QueueJob, SpendStatus } from './shared/api.ts';
 
 export interface KeyStore {
   get(id: string): Promise<string | undefined>;
@@ -85,6 +85,19 @@ export function validateProvider(p: ProviderInput): string | undefined {
       return pr ? 'Với model/tuỳ chọn này mẫu không có giá niêm yết: hãy nhập giá mỗi giây (xem trang model trên fal).' : 'Cần nhập giá mỗi giây của model (xem trang giá của nhà cung cấp).';
     }
     if (p.extraInput !== undefined && (typeof p.extraInput !== 'object' || p.extraInput === null || Array.isArray(p.extraInput) || JSON.stringify(p.extraInput).length > 4000)) return 'Tham số bổ sung phải là một đối tượng JSON nhỏ.';
+  }
+  return undefined;
+}
+
+export function validateDraft(d: DraftRequest): string | undefined {
+  if (typeof d.brief !== 'string' || !d.brief.trim() || d.brief.length > MAX_BRIEF_CHARS) return 'Hãy nhập dàn ý, tối đa 2000 ký tự.';
+  if (!Number.isInteger(d.count) || d.count < 1 || d.count > MAX_DRAFT_COUNT) return 'Số ý tưởng phải từ 1 đến 100.';
+  if (!Number.isFinite(d.durationSec) || d.durationSec < 1 || d.durationSec > 120) return 'Độ dài clip phải từ 1 đến 120 giây.';
+  if (!Number.isFinite(d.budgetUsd) || d.budgetUsd < 0 || d.budgetUsd > 100_000) return 'Ngân sách không hợp lệ.';
+  if (d.mode === 'image' && d.imagesPerIdea !== undefined && (!Number.isInteger(d.imagesPerIdea) || d.imagesPerIdea < 1 || d.imagesPerIdea > 10)) return 'Số ảnh mỗi ý tưởng phải từ 1 đến 10.';
+  if (d.referenceImages !== undefined) {
+    const bad = validateReferenceImages(d.referenceImages);
+    if (bad) return bad;
   }
   return undefined;
 }
@@ -394,6 +407,45 @@ export class SkyloomService {
   async estimate(r: BatchRequest): Promise<EstimateResult> {
     const p = await this.#prepare(r);
     return 'error' in p ? { ok: false, error: p.error } : p.estimate;
+  }
+
+  /**
+   * Chat batch composer (step 5): draft a batch from a brief, then quote it — the LLM only
+   * proposes, nothing is enqueued or run. The draft goes through the cheapest registered
+   * text provider (the same openai-compat-text hook as Enhance Prompt, e.g. Gemini Flash
+   * with the user's own key); no new key or provider kind is added. The draft text call
+   * itself is not settled into the spend ledger (sub-cent; the estimate path is free too).
+   * The draft is not stored server-side: approving it enqueues the returned `request`
+   * (with any edits the user made) through the normal queue path, which re-quotes and
+   * re-checks the caps at approval time.
+   */
+  async draftBatch(d: DraftRequest): Promise<DraftResult> {
+    const bad = validateDraft(d);
+    if (bad) return { ok: false, error: bad };
+    try {
+      const registry = await this.#registry();
+      // Do not spend a draft call on a batch that cannot run: a chain needs an image
+      // provider and a video provider, an image batch needs an image provider, the rest need video.
+      const kinds = registry.kindsCovered();
+      const need: Kind[] = d.mode === 'chain' ? ['image', 'video'] : [d.mode === 'image' ? 'image' : 'video'];
+      if (!need.every((k) => kinds.includes(k))) return { ok: false, error: 'Chưa có nhà cung cấp cho loại việc này. Hãy thêm ở tab "Nhà cung cấp" (video cần một nhà cung cấp video, ảnh cần một nhà cung cấp ảnh).' };
+      const brief = d.brief.trim();
+      const ideas = await draftIdeas(registry, brief, d.count, d.mode ?? 'video');
+      const request: BatchRequest = {
+        mode: d.mode ?? 'video', ideas, durationSec: d.durationSec, aspect: d.aspect, resolution: d.resolution,
+        expandWithText: d.expandWithText ?? false, budgetUsd: d.budgetUsd, strategy: d.strategy,
+        ...(d.mode === 'image' && d.imagesPerIdea !== undefined ? { imagesPerIdea: d.imagesPerIdea } : {}),
+        ...((d.mode === 'image' || d.mode === 'chain') && d.referenceImages?.length ? { referenceImages: d.referenceImages } : {}),
+      };
+      const p = await this.#prepare(request);
+      if ('error' in p) return { ok: false, error: p.error };
+      if (!p.estimate.ok) return { ok: false, error: p.estimate.error };
+      const draft: ChatDraft = { brief, ideas, request, estimate: p.estimate };
+      return { ok: true, draft };
+    } catch (err) {
+      if (err instanceof NoProviderError) return { ok: false, error: 'Chưa có nhà cung cấp chữ. Hãy thêm ở tab "Nhà cung cấp" (loại văn bản) để soạn thảo bằng chat.' };
+      return { ok: false, error: (err as Error).message };
+    }
   }
 
   /** Enqueue a batch (validate + quote + approval-time cap check). It waits FIFO instead of failing when a batch is already running. */

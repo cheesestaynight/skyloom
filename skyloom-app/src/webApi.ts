@@ -1,5 +1,5 @@
 import type { QueueEvent } from 'skyloom-core';
-import type { AppInfo, BatchOutcome, EnqueueResult, EstimateResult, HistoryEntry, ProviderConfig, QueueJob, SkyloomApi, SpendStatus } from './shared/api.ts';
+import type { AppInfo, BatchOutcome, DraftRequest, DraftResult, EnqueueResult, EstimateResult, HistoryEntry, ProviderConfig, QueueJob, SkyloomApi, SpendStatus } from './shared/api.ts';
 
 /** The page talks to the Skyloom web server instead of Electron. The session cookie is HttpOnly, so this code never sees it. */
 export function createWebApi(): SkyloomApi {
@@ -20,6 +20,7 @@ export function createWebApi(): SkyloomApi {
     saveProvider: (p) => post('/api/providers/save', p),
     removeProvider: async (id) => { await post('/api/providers/remove', { id }); },
     estimate: (r) => post<EstimateResult>('/api/estimate', r),
+    draftBatch: (r: DraftRequest) => post<DraftResult>('/api/draft', r),
     async run(r) {
       const started = await fetch('/api/run', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-requested-with': 'skyloom' }, body: JSON.stringify(r) });
       if (started.status === 401) { location.replace('/login'); return new Promise<never>(() => {}); }

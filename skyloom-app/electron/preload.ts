@@ -9,6 +9,7 @@ const api: SkyloomApi = {
   saveProvider: (p) => ipcRenderer.invoke('providers:save', p),
   removeProvider: (id) => ipcRenderer.invoke('providers:remove', id),
   estimate: (r) => ipcRenderer.invoke('batch:estimate', r),
+  draftBatch: (r) => ipcRenderer.invoke('batch:draft', r),
   run: (r) => ipcRenderer.invoke('batch:run', r),
   enqueue: (r) => ipcRenderer.invoke('batch:enqueue', r),
   listQueue: () => ipcRenderer.invoke('batch:queue'),

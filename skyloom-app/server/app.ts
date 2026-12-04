@@ -5,7 +5,7 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { extname, join } from 'node:path';
 import { SkyloomService, validateBatch } from '../src/service.ts';
 import type { ServiceOptions } from '../src/service.ts';
-import type { AppInfo, BatchOutcome, BatchRequest, ProviderInput, QueueJob } from '../src/shared/api.ts';
+import type { AppInfo, BatchOutcome, BatchRequest, DraftRequest, ProviderInput, QueueJob } from '../src/shared/api.ts';
 import { runToFolder } from '../electron/batchRun.ts';
 import type { DownloadOptions } from '../electron/download.ts';
 import { listHistory, readFirstFrame, RUN_ID } from '../electron/history.ts';
@@ -201,6 +201,7 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
       if (path === '/api/providers/save') return json(req, res, 200, await service.saveProvider((await readJson(req)) as ProviderInput));
       if (path === '/api/providers/remove') { const b = (await readJson(req)) as { id?: unknown }; await service.removeProvider(String(b.id ?? '')); return json(req, res, 200, { ok: true }); }
       if (path === '/api/estimate') return json(req, res, 200, await service.estimate((await readJson(req)) as BatchRequest));
+      if (path === '/api/draft') return json(req, res, 200, await service.draftBatch((await readJson(req)) as DraftRequest));
       if (path === '/api/cancel') { await service.cancel(); return json(req, res, 200, { ok: true }); }
       if (path === '/api/queue/cancel') {
         const b = (await readJson(req)) as { id?: unknown };

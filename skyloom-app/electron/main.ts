@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron';
 import { join } from 'node:path';
 import { SkyloomService } from '../src/service.ts';
-import type { AppInfo, BatchRequest, ProviderInput, QueueJob } from '../src/shared/api.ts';
+import type { AppInfo, BatchRequest, DraftRequest, ProviderInput, QueueJob } from '../src/shared/api.ts';
 import { runToFolder } from './batchRun.ts';
 import { listHistory, readFirstFrame, runDir } from './history.ts';
 import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonQueueStore } from './stores.ts';
@@ -23,6 +23,7 @@ function wire(): void {
   ipcMain.handle('providers:save', (_e, p: ProviderInput) => service.saveProvider(p));
   ipcMain.handle('providers:remove', (_e, id: string) => service.removeProvider(String(id)));
   ipcMain.handle('batch:estimate', (_e, r: BatchRequest) => service.estimate(r));
+  ipcMain.handle('batch:draft', (_e, r: DraftRequest) => service.draftBatch(r));
   ipcMain.handle('batch:run', (_e, r: BatchRequest) => service.run(r));
   ipcMain.handle('batch:enqueue', (_e, r: BatchRequest) => service.enqueue(r));
   ipcMain.handle('batch:queue', () => service.listQueue());

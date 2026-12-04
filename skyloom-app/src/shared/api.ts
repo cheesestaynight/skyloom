@@ -27,9 +27,17 @@ export interface ProviderConfig {
 /** Only ever sent renderer → main, once, when saving. */
 export interface ProviderInput extends ProviderConfig { apiKey: string }
 
+/** Batch folders are named from an ISO timestamp with ':' and '.' replaced by '-', e.g. 2026-10-17T06-28-31-123Z. */
+export const RUN_ID_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
+/** A saved image file inside a run folder, e.g. `images/001.png` — the only shape a first-frame reference may point at. */
+export const FIRST_FRAME_FILE_RE = /^(videos|images)\/\d{3}\.(?:jpg|png|webp)$/;
+
+/** A saved Library image used as a first frame: the run it was saved in and its path inside that run's folder. The main process / server resolves it to a data URI at run time, so no image bytes cross the request. */
+export interface FirstFrameRef { runId: string; file: string; }
+
 export interface BatchRequest {
-  /** What each idea becomes. Default video. Images use `aspect` only (duration and resolution are ignored). */
-  mode?: 'video' | 'image';
+  /** What each idea becomes. Default video. Images use `aspect` only (duration and resolution are ignored). `chain` makes one still per idea (Nano Banana) and animates it into a clip. */
+  mode?: 'video' | 'image' | 'chain';
   ideas: string[];
   durationSec: number;
   aspect: Aspect;
@@ -39,8 +47,12 @@ export interface BatchRequest {
   strategy: Strategy;
   /** Image batches only: images made per idea. Default 1, max 10. */
   imagesPerIdea?: number;
-  /** Image batches only: reference images for image-to-image (public https URLs or base64 data URIs). */
+  /** Image batches and chain batches: reference images for image-to-image (public https URLs or base64 data URIs). */
   referenceImages?: string[];
+  /** Video batches only: a fixed first frame (a data URI or public https URL). Chain batches generate their own still per idea instead. */
+  firstFrameImage?: string;
+  /** Video batches only: a saved Library image to use as the first frame (resolved server-side). Mutually exclusive with `firstFrameImage`. */
+  firstFrameRef?: FirstFrameRef;
 }
 export type EstimateResult = { ok: true; perItem: number; total: number; text: string; breakdown?: BreakdownRow[] } | { ok: false; error: string };
 
@@ -56,6 +68,8 @@ export interface BreakdownRow {
 }
 
 export interface ItemOutcome { idea: string; ok: boolean; error?: string; provider?: string; costMicro?: number; prompt?: string; mediaUrl?: string;
+  /** Chain batches only: the still that was animated (a hosted URL, recorded in the manifest, not downloaded). */
+  stillUrl?: string;
   /** Path of the saved video relative to the batch folder (desktop only). */
   file?: string; downloadError?: string }
 export interface BatchOutcome { items: ItemOutcome[]; spentMicro: number; cancelled: boolean; outputDir?: string }

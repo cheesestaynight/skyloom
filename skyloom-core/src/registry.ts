@@ -24,8 +24,14 @@ export class Registry {
   route(call: Call, strategy: Strategy = 'priority'): Provider[] {
     const ok = this.#providers.filter((p) => p.kinds.includes(call.kind));
     if (strategy === 'priority') return ok;
+    // 'cheapest' only considers providers that can price this exact call: a provider whose estimate()
+    // throws (a duration, aspect or resolution its model cannot do) cannot serve it, so it is skipped
+    // rather than quoted and failed at run time. 'priority' routing is unchanged.
     return ok
-      .map((p, i) => ({ p, i, c: p.estimate(call) }))
+      .map((p, i) => {
+        try { return { p, i, c: p.estimate(call) }; } catch { return undefined; }
+      })
+      .filter((x): x is { p: Provider; i: number; c: MicroUsd } => x !== undefined)
       .sort((a, b) => a.c - b.c || a.i - b.i)
       .map((x) => x.p);
   }

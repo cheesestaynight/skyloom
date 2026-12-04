@@ -431,3 +431,128 @@ describe('fal nano banana provider', () => {
     expect(out.spentMicro).toBe(Math.round(0.0398 * 6 * 1e6));
   });
 });
+
+describe('chain batches (step 3)', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const liteI2v = (over: Partial<ProviderInput> = {}): ProviderInput => ({ id: 'veo-i2v', label: 'Veo I2V', kind: 'fal-video', baseUrl: '', model: 'fal-ai/veo3.1/lite/image-to-video', preset: 'veo-3.1-lite-i2v', apiKey: 'fal-secret', ...over });
+  const liteT2v = (over: Partial<ProviderInput> = {}): ProviderInput => ({ id: 'veo-t2v', label: 'Veo T2V', kind: 'fal-video', baseUrl: '', model: 'fal-ai/veo3.1/lite', preset: 'veo-3.1-lite', apiKey: 'fal-secret', ...over });
+
+  it('validates the new request shapes', () => {
+    const ref = { runId: '2026-12-04T10-00-00-000Z', file: 'images/001.png' };
+    expect(validateBatch(req({ mode: 'chain', firstFrameRef: ref }))).toMatch(/tự tạo ảnh đầu/);
+    expect(validateBatch(req({ mode: 'chain', firstFrameImage: png }))).toMatch(/tự tạo ảnh đầu/);
+    expect(validateBatch(req({ mode: 'image', firstFrameRef: ref }))).toMatch(/chỉ dùng cho lô video/);
+    expect(validateBatch(req({ firstFrameImage: png, firstFrameRef: ref }))).toMatch(/Chỉ chọn một khung hình đầu/);
+    expect(validateBatch(req({ firstFrameRef: { runId: 'nope', file: 'images/001.png' } }))).toMatch(/không hợp lệ/);
+    expect(validateBatch(req({ firstFrameRef: { runId: ref.runId, file: '../../etc/passwd' } }))).toMatch(/không hợp lệ/);
+    expect(validateBatch(req({ firstFrameRef: { runId: ref.runId, file: 'videos/001.mp4' } }))).toMatch(/không hợp lệ/);
+    expect(validateBatch(req({ firstFrameImage: 'data:image/gif;base64,AAAA' }))).toMatch(/JPG, PNG hoặc WEBP/);
+    expect(validateBatch(req({ firstFrameRef: ref }))).toBeUndefined();
+    expect(validateBatch(req({ mode: 'chain', referenceImages: [png] }))).toBeUndefined();
+  });
+
+  it('demo mode quotes image + video as one combined total and runs both legs', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, demo: true, demoDelayMs: 1, retryBaseMs: 1 });
+    const est = await s.estimate(req({ mode: 'chain', ideas: ['a', 'b'] }));
+    expect(est).toMatchObject({ ok: true, perItem: 100_000, total: 200_000 }); // 2 × ($0.05 still + $0.05 clip)
+    expect((est as any).text).toMatch(/cặp ảnh\+video/);
+    const out = await s.run(req({ mode: 'chain', ideas: ['a', 'b'] }));
+    if ('error' in out) throw new Error(out.error);
+    expect(out.items.every((i) => i.ok)).toBe(true);
+    expect(out.spentMicro).toBe(200_000);
+    for (const it of out.items) {
+      expect(it.stillUrl).toMatch(/^mock:\/\/demo-video\//);
+      expect(it.mediaUrl).toMatch(/^mock:\/\/demo-video\//);
+      expect(it.stillUrl).not.toBe(it.mediaUrl);
+    }
+  });
+
+  it('the budget cap is checked on the combined total, not per leg', async () => {
+    const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()), demo: true, demoDelayMs: 1, retryBaseMs: 1 });
+    const out = await s.run(req({ mode: 'chain', ideas: ['a', 'b'], budgetUsd: 0.15 }));
+    if ('error' in out) throw new Error(out.error);
+    expect(out.items.filter((i) => i.ok)).toHaveLength(1); // first pair $0.10 fits; the second clip would pass $0.15
+    expect(out.spentMicro).toBe(150_000);
+  });
+
+  it('a text-to-video-only provider cannot serve a chain: the quote says so before spending anything', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config });
+    await s.saveProvider(liteT2v());
+    expect(await s.estimate(req({ mode: 'chain', ideas: ['a'] }))).toMatchObject({ ok: false, error: expect.stringContaining('nhận khung hình đầu') });
+    expect(await s.run(req({ mode: 'chain', ideas: ['a'] }))).toMatchObject({ error: expect.stringContaining('nhận khung hình đầu') });
+  });
+
+  it('an image-to-video preset quotes the chain and shows its price in the breakdown', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, demo: true, demoDelayMs: 1, retryBaseMs: 1 });
+    await s.saveProvider(liteI2v());
+    const est = await s.estimate(req({ mode: 'chain', ideas: ['a'], durationSec: 8, resolution: '720p' }));
+    expect(est).toMatchObject({ ok: true, perItem: 450_000 }); // $0.05 demo still + 8 s × $0.05 Veo Lite I2V audio
+    const bd = (est as any).breakdown;
+    expect(bd.map((r: any) => r.provider)).toEqual(['veo-i2v']); // demo-video only appears when no video provider is registered
+    expect(bd[0]).toMatchObject({ perItem: 450_000, perSecond: 50_000, audio: true });
+    expect(bd[0].unavailable).toBeUndefined();
+    // The same I2V row is unavailable for a plain text-to-video batch (with a T2V provider present so the batch itself can run).
+    await s.saveProvider(liteT2v());
+    const plain = await s.estimate(req({ ideas: ['a'], durationSec: 8, resolution: '720p' }));
+    const plainBd = (plain as any).breakdown;
+    expect(plainBd.find((r: any) => r.provider === 'veo-i2v').unavailable).toMatch(/cần khung hình đầu/);
+    expect(plainBd.find((r: any) => r.provider === 'veo-t2v').unavailable).toBeUndefined();
+  });
+
+  it('a chain without an image provider reports that instead of inventing one', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config });
+    await s.saveProvider(liteI2v());
+    expect(await s.estimate(req({ mode: 'chain', ideas: ['a'] }))).toMatchObject({ ok: false, error: expect.stringContaining('Chưa có nhà cung cấp') });
+  });
+});
+
+describe('first frame from a Library image (step 3)', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const ref = { runId: '2026-12-04T10-00-00-000Z', file: 'images/001.png' };
+  let close: (() => Promise<void>) | undefined;
+  afterEach(async () => { await close?.(); close = undefined; });
+
+  it('resolves the reference and sends the image as image_url to a Veo I2V endpoint', async () => {
+    const seen: any[] = [];
+    let origin = '';
+    const server = createServer((rq, rs) => {
+      let raw = '';
+      rq.on('data', (d) => (raw += d));
+      rq.on('end', () => {
+        rs.setHeader('content-type', 'application/json');
+        if (rq.method === 'POST') {
+          seen.push(JSON.parse(raw));
+          rs.end(JSON.stringify({ request_id: 'r', status_url: `${origin}/m/requests/r/status`, response_url: `${origin}/m/requests/r` }));
+        } else if (rq.url!.endsWith('/status')) rs.end(JSON.stringify({ status: 'COMPLETED' }));
+        else rs.end(JSON.stringify({ video: { url: 'https://cdn.example/v.mp4' } }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    close = () => new Promise((r) => server.close(() => r()));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, retryBaseMs: 1, pollIntervalMs: 1, firstFrameReader: async () => ({ ok: true, dataUri: png }) });
+    await s.saveProvider({ id: 'veo-i2v', label: 'Veo I2V', kind: 'fal-video', baseUrl: origin, model: 'fal-ai/veo3.1/lite/image-to-video', preset: 'veo-3.1-lite-i2v', apiKey: 'fal-secret' });
+    const est = await s.estimate(req({ ideas: ['núi'], firstFrameRef: ref }));
+    expect(est).toMatchObject({ ok: true, perItem: 400_000 }); // 8 s × $0.05 Lite I2V audio
+    const out = await s.run(req({ ideas: ['núi'], firstFrameRef: ref }));
+    if ('error' in out) throw new Error(out.error);
+    expect(out.items[0]).toMatchObject({ ok: true, mediaUrl: 'https://cdn.example/v.mp4' });
+    expect(seen[0]).toMatchObject({ image_url: png, duration: '8s' });
+  });
+
+  it('without a reader (demo mode) a reference fails with a clear error and spends nothing', async () => {
+    const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()), demo: true, demoDelayMs: 1, retryBaseMs: 1 });
+    expect(await s.estimate(req({ ideas: ['a'], firstFrameRef: ref }))).toMatchObject({ ok: false, error: expect.stringContaining('không đọc được ảnh đã lưu') });
+    expect(await s.run(req({ ideas: ['a'], firstFrameRef: ref }))).toMatchObject({ error: expect.stringContaining('không đọc được ảnh đã lưu') });
+  });
+
+  it('a reader failure is reported, not retried as a generation', async () => {
+    const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()), firstFrameReader: async () => ({ ok: false, error: 'Không đọc được ảnh đã lưu.' }) });
+    expect(await s.estimate(req({ ideas: ['a'], firstFrameRef: ref }))).toMatchObject({ ok: false, error: 'Không đọc được ảnh đã lưu.' });
+  });
+});

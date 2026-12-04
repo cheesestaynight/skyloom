@@ -26,6 +26,8 @@ const field = (label: string, input: HTMLElement, hint?: string) => h('div', { c
 
 const root = document.getElementById('app')!;
 let tab: 'batch' | 'providers' | 'history' = 'batch';
+/** A Library image picked in History as the next batch's first frame: set by historyView, consumed by batchView. */
+let pendingFirstFrame: { runId: string; file: string; idea: string } | undefined;
 
 async function render(): Promise<void> {
   const info = await api.info();
@@ -59,7 +61,12 @@ async function batchView(): Promise<HTMLElement> {
   fileInput.addEventListener('change', () => { void importFile(fileInput.files?.[0]); fileInput.value = ''; });
   ideas.addEventListener('dragover', (e) => e.preventDefault());
   ideas.addEventListener('drop', (e) => { e.preventDefault(); void importFile(e.dataTransfer?.files[0]); });
-  const mode = h('select', {}, h('option', { value: 'video' }, 'Video'), h('option', { value: 'image' }, 'Ảnh'));
+  const mode = h('select', {}, h('option', { value: 'video' }, 'Video'), h('option', { value: 'image' }, 'Ảnh'), h('option', { value: 'chain' }, 'Ảnh → Video'));
+  // A first frame picked in History: the batch starts from this saved image instead of generating one.
+  if (pendingFirstFrame) {
+    ideas.value = pendingFirstFrame.idea;
+    (mode as HTMLSelectElement).value = 'video';
+  }
   const dur = h('input', { type: 'number', min: 1, max: 120, value: 8 });
   // A Veo provider is registered: warn that Veo only makes 4/6/8 s clips and never 1:1. The free number input stays; the server-side check remains the enforcer.
   const hasVeo = (await api.listProviders()).some((p) => p.kind === 'fal-video' && !!p.preset && p.preset.startsWith('veo-3.1'));
@@ -95,6 +102,8 @@ async function batchView(): Promise<HTMLElement> {
     refNote.textContent = [`Đã chọn ${refs.length} ảnh tham chiếu.${picked.length > 14 ? ' Chỉ giữ 14 ảnh đầu.' : ''}`, ...(skipped.length ? [`Bỏ qua: ${skipped.join('; ')}.`] : [])].join(' ');
   };
   refInput.addEventListener('change', () => { void importRefs(refInput.files); refInput.value = ''; });
+  const frameName = h('span', { class: 'idea' });
+  const frameField = field('Khung hình đầu', h('div', { class: 'row' }, frameName, h('button', { class: 'btn ghost', onclick: () => { pendingFirstFrame = undefined; syncMode(); } }, 'Bỏ')), 'Ảnh đã lưu trong Lịch sử, dùng làm khung hình đầu cho mọi clip trong lô.');
   const estimateBox = h('div', { class: 'estimate', 'aria-live': 'polite' });
   const list = h('ul', { class: 'items' });
   const summary = h('div', { class: 'summary', 'aria-live': 'polite' });
@@ -103,15 +112,18 @@ async function batchView(): Promise<HTMLElement> {
   const estBtn = h('button', { class: 'btn ghost' }, 'Xem báo giá');
 
   const request = (): BatchRequest => {
-    const image = (mode as HTMLSelectElement).value === 'image';
+    const m = (mode as HTMLSelectElement).value as 'video' | 'image' | 'chain';
+    const image = m === 'image';
+    const chain = m === 'chain';
     return {
-      mode: (mode as HTMLSelectElement).value as 'video' | 'image',
+      mode: m,
       ideas: ideas.value.split('\n').map((s) => s.trim()).filter(Boolean),
       durationSec: Number((dur as HTMLInputElement).value), aspect: (aspect as HTMLSelectElement).value as BatchRequest['aspect'],
       resolution: (res as HTMLSelectElement).value as BatchRequest['resolution'], expandWithText: (expand as HTMLInputElement).checked,
       budgetUsd: Number((budget as HTMLInputElement).value), strategy: (strategy as HTMLSelectElement).value as BatchRequest['strategy'],
       ...(image ? { imagesPerIdea: Math.min(10, Math.max(1, Number((count as HTMLInputElement).value) || 1)) } : {}),
-      ...(image && refs.length ? { referenceImages: [...refs] } : {}),
+      ...((image || chain) && refs.length ? { referenceImages: [...refs] } : {}),
+      ...(m === 'video' && pendingFirstFrame ? { firstFrameRef: { runId: pendingFirstFrame.runId, file: pendingFirstFrame.file } } : {}),
     };
   };
   const rows = new Map<number, { st: HTMLElement; sub: HTMLElement }>();
@@ -137,10 +149,11 @@ async function batchView(): Promise<HTMLElement> {
     if (!r.ok) { estimateBox.textContent = r.error; return; }
     const req = request();
     estimateBox.append(document.createTextNode(`${r.text}${r.total / 1e6 > req.budgetUsd ? ' — vượt ngân sách, các mục cuối sẽ bị bỏ qua.' : ''}`));
+    const unit = req.mode === 'chain' ? 'cặp ảnh+video' : 'clip';
     for (const row of r.breakdown ?? []) {
       estimateBox.append(h('div', {}, row.unavailable !== undefined
         ? `${row.label}: — (${row.unavailable})`
-        : `${row.label}: ${usdText(row.perItem)}/clip (${req.durationSec}s × ${usdText(row.perSecond ?? 0)}/s${row.audio === true ? ', có tiếng' : row.audio === false ? ', không tiếng' : ''})`));
+        : `${row.label}: ${usdText(row.perItem)}/${unit} (${req.durationSec}s × ${usdText(row.perSecond ?? 0)}/s${row.audio === true ? ', có tiếng' : row.audio === false ? ', không tiếng' : ''})`));
     }
   }
 
@@ -185,16 +198,22 @@ async function batchView(): Promise<HTMLElement> {
       h('div', { class: 'grid mt12' },
         field('Tạo', mode), durField, field('Tỉ lệ', aspect), field('Độ nét', res),
         field('Ngân sách tối đa (USD)', budget, 'Dừng cứng khi chạm trần.'), field('Chọn nhà cung cấp', strategy),
-        countField, refField),
+        countField, refField, frameField),
       refNote,
       h('label', { class: 'check' }, expand, 'Dùng văn bản AI mở rộng mỗi ý tưởng thành mô tả cảnh quay trước'),
       h('div', { class: 'row' }, estBtn, runBtn, cancelBtn), estimateBox),
     h('div', { class: 'card' }, h('h2', {}, 'Tiến độ'), list, summary));
   // Stills have no duration or resolution, and "expand with text" is only about prompts, so it stays available.
+  // Chain batches make one still per idea, then one clip: duration/resolution are the video leg's, reference images are the still leg's.
   const syncMode = () => {
-    const image = (mode as HTMLSelectElement).value === 'image';
+    const m = (mode as HTMLSelectElement).value;
+    const image = m === 'image';
+    const chain = m === 'chain';
     for (const el of [dur, res]) el.closest('.fld')!.toggleAttribute('hidden', image);
-    for (const el of [countField, refField, refNote]) el.toggleAttribute('hidden', !image);
+    for (const el of [countField]) el.toggleAttribute('hidden', !image);
+    for (const el of [refField, refNote]) el.toggleAttribute('hidden', !(image || chain));
+    frameField.toggleAttribute('hidden', m !== 'video' || !pendingFirstFrame);
+    frameName.textContent = pendingFirstFrame ? pendingFirstFrame.file : '';
   };
   mode.addEventListener('change', syncMode);
   syncMode();
@@ -216,7 +235,9 @@ async function historyView(demo: boolean): Promise<HTMLElement> {
       h('ul', { class: 'items' }, ...r.items.map((it) => h('li', {}, h('span', { class: 'idea', title: it.idea }, it.idea),
         h('span', { class: `st ${it.ok ? 'ok' : 'bad'}` }, it.ok ? `Xong${it.costMicro !== undefined ? ` · ${usdText(it.costMicro)}` : ''}` : 'Lỗi'),
         h('span', { class: 'sub' }, ...(it.file && api.mediaUrl ? [h('a', { href: api.mediaUrl(r.id, it.file), target: '_blank', rel: 'noopener' }, it.file)] : [it.file ?? it.error ?? it.provider ?? ''])),
-        ...(it.file && api.mediaUrl ? [mediaPreview(api.mediaUrl(r.id, it.file))] : []))))),
+        ...(it.file && api.mediaUrl ? [mediaPreview(api.mediaUrl(r.id, it.file))] : []),
+        // A saved still can start a video batch: the batch tab opens with this image as the first frame and its idea prefilled.
+        ...(it.ok && it.file && /\.(jpg|png|webp)$/i.test(it.file) ? [h('button', { class: 'btn ghost', onclick: () => { pendingFirstFrame = { runId: r.id, file: it.file!, idea: it.idea }; tab = 'batch'; void render(); } }, 'Dùng làm khung hình đầu')] : []))))),
     ...(demo || webMode ? [] : [h('div', { class: 'row' }, h('button', { class: 'btn ghost', onclick: () => void api.openHistory(r.id) }, 'Mở thư mục'))]))));
 }
 
@@ -282,7 +303,7 @@ async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLEl
     h('div', { class: 'card' }, h('h2', {}, 'Thêm nhà cung cấp'),
       h('div', { class: 'grid' }, field('Loại', f.kind), field('Mã', f.id), field('Tên', f.label), field('Địa chỉ API', f.baseUrl, 'Phải là https.'), field('Model', f.model, 'fal: mã endpoint của model, lấy từ trang model.'), field('Khoá API', f.key),
         field('Giới hạn request/phút', f.rpm), field('Giá vào (USD/1M token)', f.pin), field('Giá ra (USD/1M token)', f.pout),
-        field('Mẫu model video', f.preset, 'Mẫu quyết định tên tham số và độ dài hỗ trợ. Chọn mẫu sẽ điền gợi ý vào ô Model.'), field('Số giây tính tiền mỗi clip', f.fixed, 'Chỉ khi model luôn làm clip cùng độ dài: app dùng số này để báo giá và giữ trần ngân sách.'), field('Giá mỗi megapixel ảnh (USD)', f.pmp, 'fal flux/schnell: $0.003 mỗi megapixel (niêm yết 17/10/2026) nên có thể để trống; model khác phải tự nhập. Ảnh 576×1024 ≈ 0,59 megapixel.'), field('Giá mỗi ảnh Nano Banana (USD)', f.pimg, 'Nano Banana: $0,0398/ảnh; Pro: $0,15/ảnh (niêm yết 4/12/2026) nên có thể để trống; model khác phải tự nhập. Model mặc định là fal-ai/nano-banana; nhập fal-ai/nano-banana-pro để dùng Pro.'), field('Giá mỗi giây video (USD)', f.usdPerSecond, 'App dùng số này để báo giá và giữ trần ngân sách. Với mẫu fal có thể để trống để dùng giá niêm yết: Kling v3 Standard $0.084/s tắt tiếng, $0.126/s có tiếng; Wan 2.7 $0.10 ở 720p, $0.15 ở 1080p; Veo 3.1 Lite 720p $0.05 có tiếng / $0.03 không tiếng, 1080p $0.08/$0.05; Veo 3.1 Fast $0.15/$0.10; Veo 3.1 Standard $0.40/$0.20. Veo mặc định có tiếng — để trống ô này và tham số bổ sung để dùng giá niêm yết; đặt tham số bổ sung {"generate_audio": false} để tắt tiếng, giá tự đổi theo. Đổi model khác thì phải tự nhập.'),
+        field('Mẫu model video', f.preset, 'Mẫu quyết định tên tham số và độ dài hỗ trợ. Chọn mẫu sẽ điền gợi ý vào ô Model.'), field('Số giây tính tiền mỗi clip', f.fixed, 'Chỉ khi model luôn làm clip cùng độ dài: app dùng số này để báo giá và giữ trần ngân sách.'), field('Giá mỗi megapixel ảnh (USD)', f.pmp, 'fal flux/schnell: $0.003 mỗi megapixel (niêm yết 17/10/2026) nên có thể để trống; model khác phải tự nhập. Ảnh 576×1024 ≈ 0,59 megapixel.'), field('Giá mỗi ảnh Nano Banana (USD)', f.pimg, 'Nano Banana: $0,0398/ảnh; Pro: $0,15/ảnh (niêm yết 4/12/2026) nên có thể để trống; model khác phải tự nhập. Model mặc định là fal-ai/nano-banana; nhập fal-ai/nano-banana-pro để dùng Pro.'), field('Giá mỗi giây video (USD)', f.usdPerSecond, 'App dùng số này để báo giá và giữ trần ngân sách. Với mẫu fal có thể để trống để dùng giá niêm yết: Kling v3 Standard $0.084/s tắt tiếng, $0.126/s có tiếng; Wan 2.7 $0.10 ở 720p, $0.15 ở 1080p; Veo 3.1 Lite 720p $0.05 có tiếng / $0.03 không tiếng, 1080p $0.08/$0.05; Veo 3.1 Fast $0.15/$0.10; Veo 3.1 Standard $0.40/$0.20. Các mẫu image-to-video (Kling I2V, Veo I2V) dùng cùng giá với mẫu text-to-video tương ứng. Veo mặc định có tiếng — để trống ô này và tham số bổ sung để dùng giá niêm yết; đặt tham số bổ sung {"generate_audio": false} để tắt tiếng, giá tự đổi theo. Đổi model khác thì phải tự nhập.'),
         field('Tham số bổ sung (JSON)', f.extra, 'Tham số riêng của model, gộp vào request. Mặc định app gửi prompt, duration, aspect_ratio, resolution.')),
       h('div', { class: 'row' }, save), msg),
     h('div', { class: 'note' }, list.some((p) => p.kind !== 'openai-compat-text') ? 'Đã có nhà cung cấp video. Tên tham số và dạng kết quả khác nhau theo từng model: hãy chạy thử một lô nhỏ trước. Gemini Omni nhận tỉ lệ (9:16 hoặc 16:9) và độ nét từ lô, nhưng không cho chọn độ dài clip: ô "độ dài" chỉ dùng để báo giá, nên hãy điền "Số giây tính tiền mỗi clip" theo độ dài thực tế bạn thấy.' : demo ? 'Chưa có nhà cung cấp video. Chế độ chạy thử dùng nhà cung cấp giả để bạn xem trọn luồng.' : 'Chưa có nhà cung cấp video nên chưa chạy được lô thật. Hãy thêm một nhà cung cấp loại "Video (fal.ai)" hoặc "Video (Gemini Omni)".'));

@@ -80,10 +80,14 @@ export function geminiOmniVideo(c: GeminiOmniConfig): Provider {
     ...(c.rpm !== undefined ? { rpm: c.rpm } : {}),
     maxConcurrent: c.maxConcurrent ?? 2,
     estimate(call: Call): MicroUsd {
-      return call.kind === 'video' ? usd((c.fixedSeconds ?? call.durationSec) * c.usdPerSecond) : 0;
+      if (call.kind !== 'video') return 0;
+      // Omni has no image input: a first-frame call must not be quoted here (and silently animated from text at run time).
+      if (call.imageUrl) throw new ProviderError(`${c.id} is text-to-video only; it takes no first frame.`, { retryable: false });
+      return usd((c.fixedSeconds ?? call.durationSec) * c.usdPerSecond);
     },
     async run(call: Call, signal: AbortSignal): Promise<Output> {
       if (call.kind !== 'video') throw new ProviderError(`${c.id} only serves video.`, { retryable: false });
+      if (call.imageUrl) throw new ProviderError(`${c.id} is text-to-video only; it takes no first frame.`, { retryable: false });
       if (!ASPECTS.has(call.aspect)) throw new ProviderError(`${c.id} supports only 9:16 and 16:9, got ${call.aspect}.`, { retryable: false });
       if (!Number.isInteger(call.durationSec) || call.durationSec < 3 || call.durationSec > 15) throw new ProviderError(`${c.id} supports clip lengths of 3–15 whole seconds, got ${call.durationSec}.`, { retryable: false });
       const sig = AbortSignal.any([signal, AbortSignal.timeout(c.timeoutMs ?? 10 * 60_000)]);

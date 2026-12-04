@@ -1,6 +1,7 @@
-import { Budget, JobQueue, NoProviderError, Registry, estimateBatch, mockProvider, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falNanoBanana, falPreset, falVideo, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateReferenceImages } from 'skyloom-core';
+import { Budget, JobQueue, NoProviderError, Registry, estimateBatch, mockProvider, CHAIN_PROBE_IMAGE, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falNanoBanana, falPreset, falVideo, imageCall, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateFirstFrameImage, validateReferenceImages } from 'skyloom-core';
 import type { BatchSpec, QueueEvent, VideoCall } from 'skyloom-core';
-import type { BatchOutcome, BatchRequest, BreakdownRow, EstimateResult, ItemOutcome, ProviderConfig, ProviderInput } from './shared/api.ts';
+import { FIRST_FRAME_FILE_RE, RUN_ID_RE } from './shared/api.ts';
+import type { BatchOutcome, BatchRequest, BreakdownRow, EstimateResult, FirstFrameRef, ItemOutcome, ProviderConfig, ProviderInput } from './shared/api.ts';
 
 export interface KeyStore {
   get(id: string): Promise<string | undefined>;
@@ -22,6 +23,8 @@ export interface ServiceOptions {
   retryBaseMs?: number;
   /** Poll interval for async video jobs, ms. */
   pollIntervalMs?: number;
+  /** Reads a saved Library image as a data URI for a first-frame reference. Absent in demo mode (no saved files). */
+  firstFrameReader?: (ref: FirstFrameRef) => Promise<{ ok: true; dataUri: string } | { ok: false; error: string }>;
   onEvent?: (e: QueueEvent) => void;
 }
 
@@ -88,7 +91,24 @@ export function validateBatch(r: BatchRequest): string | undefined {
       const bad = validateReferenceImages(r.referenceImages);
       if (bad) return bad;
     }
-  } else if (r.referenceImages !== undefined) return 'Ảnh tham chiếu chỉ dùng cho lô ảnh.';
+    if (r.firstFrameImage !== undefined || r.firstFrameRef !== undefined) return 'Khung hình đầu chỉ dùng cho lô video.';
+  } else if (r.mode === 'chain') {
+    if (r.firstFrameImage !== undefined || r.firstFrameRef !== undefined) return 'Chuỗi ảnh → video tự tạo ảnh đầu cho mỗi ý tưởng, không dùng khung hình có sẵn.';
+    if (r.referenceImages !== undefined) {
+      const bad = validateReferenceImages(r.referenceImages);
+      if (bad) return bad;
+    }
+  } else {
+    if (r.referenceImages !== undefined) return 'Ảnh tham chiếu chỉ dùng cho lô ảnh.';
+    if (r.firstFrameImage !== undefined && r.firstFrameRef !== undefined) return 'Chỉ chọn một khung hình đầu: ảnh tải lên hoặc ảnh đã lưu.';
+    if (r.firstFrameImage !== undefined) {
+      const bad = validateFirstFrameImage(r.firstFrameImage);
+      if (bad) return bad;
+    }
+    if (r.firstFrameRef !== undefined) {
+      if (typeof r.firstFrameRef !== 'object' || r.firstFrameRef === null || !RUN_ID_RE.test(r.firstFrameRef.runId) || !FIRST_FRAME_FILE_RE.test(r.firstFrameRef.file)) return 'Khung hình đầu không hợp lệ.';
+    }
+  }
   return undefined;
 }
 
@@ -167,29 +187,65 @@ export class SkyloomService {
       const delay = () => new Promise<void>((r) => setTimeout(r, this.#o.demoDelayMs ?? 400));
       if (!registry.list().some((p) => p.kinds.includes('text'))) registry.register(mockProvider({ id: 'demo-text', kinds: ['text'], delay, maxConcurrent: 4 }));
       if (!registry.list().some((p) => p.kinds.includes('video'))) registry.register(mockProvider({ id: 'demo-video', kinds: ['video', 'image'], costPerCall: usd(0.05), failFirst: 1, delay, maxConcurrent: 3 }));
+      // A chain needs a still provider even when a real video provider is already registered (demo-video only appears when no video provider exists).
+      if (!registry.list().some((p) => p.kinds.includes('image'))) registry.register(mockProvider({ id: 'demo-image', kinds: ['image'], costPerCall: usd(0.05), delay, maxConcurrent: 3 }));
     }
     return registry;
   }
   #spec(r: BatchRequest): BatchSpec {
     const image = r.mode === 'image';
-    return { ideas: r.ideas, video: { durationSec: r.durationSec, aspect: r.aspect, resolution: r.resolution }, expandWithText: r.expandWithText, ...(image ? { kind: 'image' as const, noun: 'ảnh', ...(r.imagesPerIdea !== undefined ? { imagesPerIdea: r.imagesPerIdea } : {}), ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}) };
+    const chain = r.mode === 'chain';
+    return {
+      ideas: r.ideas, video: { durationSec: r.durationSec, aspect: r.aspect, resolution: r.resolution }, expandWithText: r.expandWithText,
+      ...(image ? { kind: 'image' as const, noun: 'ảnh', ...(r.imagesPerIdea !== undefined ? { imagesPerIdea: r.imagesPerIdea } : {}), ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}),
+      ...(chain ? { kind: 'chain' as const, noun: 'cặp ảnh+video', ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}),
+      ...(!image && !chain && r.firstFrameImage ? { firstFrameImage: r.firstFrameImage } : {}),
+    };
+  }
+
+  /** Resolve a Library first-frame reference to the data URI the video call carries. Returns the request with `firstFrameImage` set, or the error to report. */
+  async #resolveFirstFrame(r: BatchRequest): Promise<{ req: BatchRequest } | { error: string }> {
+    if (!r.firstFrameRef) return { req: r };
+    if (!this.#o.firstFrameReader) return { error: 'Chế độ này không đọc được ảnh đã lưu.' };
+    const res = await this.#o.firstFrameReader(r.firstFrameRef);
+    if (!res.ok) return { error: res.error };
+    const bad = validateFirstFrameImage(res.dataUri);
+    if (bad) return { error: bad };
+    const { firstFrameRef: _ref, ...rest } = r;
+    return { req: { ...rest, firstFrameImage: res.dataUri } };
   }
 
   /** Video providers whose preset cannot do this clip length would fail every item; say so up front instead. */
   async #durationProblem(r: BatchRequest): Promise<string | undefined> {
     if (r.mode === 'image') return undefined; // stills have no duration
+    // A chain or first-frame batch needs an image-to-video provider: a text-to-video-only preset (Veo T2V, Kling T2V)
+    // or Gemini Omni cannot serve it, so they do not count here.
+    const needsFrame = r.mode === 'chain' || !!r.firstFrameImage;
+    const canServe = (c: ProviderConfig): boolean => {
+      if (c.kind === 'gemini-omni-video') return !needsFrame;
+      if (c.kind !== 'fal-video') return false;
+      const pr = c.preset ? falPreset(c.preset) : undefined;
+      if (!pr) return true;
+      return needsFrame ? !pr.textToVideoOnly : !pr.imageToVideoOnly;
+    };
     const all = (await this.#o.config.load()).filter((c) => c.kind === 'fal-video' || c.kind === 'gemini-omni-video');
+    const servable = all.filter(canServe);
+    if (all.length > 0 && servable.length === 0) {
+      return needsFrame
+        ? 'Không có nhà cung cấp video nào nhận khung hình đầu — cần mẫu image-to-video của fal (Kling I2V hoặc Veo I2V).'
+        : 'Các nhà cung cấp video đã thêm chỉ làm video từ ảnh, cần khung hình đầu.';
+    }
     // A 1:1 batch can never succeed when no registered video provider takes 1:1
     // (Omni and Veo only list 9:16/16:9; a preset without an aspect allowlist is assumed to take any).
-    if (all.length > 0 && r.aspect === '1:1' && all.every((c) => {
+    if (servable.length > 0 && r.aspect === '1:1' && servable.every((c) => {
       if (c.kind === 'gemini-omni-video') return true;
       const pr = c.preset ? falPreset(c.preset) : undefined;
       return !!pr?.aspects && !pr.aspects.includes('1:1');
     })) return 'Tỉ lệ 1:1 không được nhà cung cấp video đã thêm hỗ trợ (chỉ 9:16 và 16:9).';
     // Omni takes whole seconds from 3 to 15 (response_format.duration); a batch outside that fails every item.
-    const omni = all.some((c) => c.kind === 'gemini-omni-video');
+    const omni = servable.some((c) => c.kind === 'gemini-omni-video');
     const omniOk = omni && Number.isInteger(r.durationSec) && r.durationSec >= 3 && r.durationSec <= 15;
-    const video = all.filter((c) => c.kind === 'fal-video');
+    const video = servable.filter((c) => c.kind === 'fal-video');
     if (video.length === 0) {
       if (!omni) return undefined;
       return omniOk ? undefined : `Độ dài ${r.durationSec} giây không được Gemini Omni hỗ trợ (Omni: 3–15 giây).`;
@@ -221,6 +277,8 @@ export class SkyloomService {
     if (!cfg || cfg.kind !== 'fal-video' || !cfg.preset) return undefined;
     const pr = falPreset(cfg.preset);
     if (!pr) return undefined;
+    if (pr.textToVideoOnly && (spec.kind === 'chain' || spec.firstFrameImage)) return 'chỉ làm video từ chữ, không nhận khung hình đầu';
+    if (pr.imageToVideoOnly && spec.kind !== 'chain' && !spec.firstFrameImage) return 'chỉ làm video từ ảnh, cần khung hình đầu';
     if (pr.durations && !pr.durations.includes(spec.video.durationSec)) return `Veo chỉ làm ${pr.durations.join('/')} giây`;
     if (pr.aspects && !pr.aspects.includes(spec.video.aspect)) return `không hỗ trợ tỉ lệ ${spec.video.aspect}`;
     if (pr.resolutions && !pr.resolutions.includes(spec.video.resolution)) return `không hỗ trợ độ nét ${spec.video.resolution}`;
@@ -231,13 +289,17 @@ export class SkyloomService {
   async #breakdown(registry: Registry, spec: BatchSpec): Promise<BreakdownRow[]> {
     const configs = new Map((await this.#o.config.load()).map((c) => [c.id, c]));
     const probe = spec.ideas[0] ?? '';
-    const mediaCall: VideoCall = { kind: 'video', prompt: probe, ...spec.video };
+    // The probe carries a first frame for chain batches (a dummy that is never sent) and for fixed-frame
+    // video batches, so each row prices its image-to-video leg — or says why it cannot serve it.
+    const mediaCall: VideoCall = { kind: 'video', prompt: probe, ...spec.video, ...(spec.kind === 'chain' ? { imageUrl: CHAIN_PROBE_IMAGE } : spec.firstFrameImage ? { imageUrl: spec.firstFrameImage } : {}) };
     // Text expansion costs the same whatever video provider runs, so it is added to every row for comparability.
     const text = spec.expandWithText ? registry.cheapest({ kind: 'text', prompt: probe }).cost : 0;
+    // A chain's still costs the same whatever video provider runs, so it is added to every row too.
+    const image = spec.kind === 'chain' ? registry.cheapest(imageCall(spec, probe)).cost : 0;
     return registry.list().filter((p) => p.kinds.includes('video')).map((p) => {
       try {
         const videoCost = p.estimate(mediaCall);
-        const perItem = videoCost + text;
+        const perItem = videoCost + text + image;
         return { provider: p.id, label: p.label, perItem, total: perItem * spec.ideas.length, perSecond: Math.round(videoCost / spec.video.durationSec), ...this.#audioRow(configs.get(p.id), spec.video.resolution) };
       } catch (err) {
         return { provider: p.id, label: p.label, perItem: 0, total: 0, unavailable: this.#unservableReason(configs.get(p.id), spec) ?? (err as Error).message };
@@ -246,11 +308,15 @@ export class SkyloomService {
   }
 
   async estimate(r: BatchRequest): Promise<EstimateResult> {
-    const bad = validateBatch(r) ?? (await this.#durationProblem(r));
+    const bad = validateBatch(r);
     if (bad) return { ok: false, error: bad };
+    const resolved = await this.#resolveFirstFrame(r);
+    if ('error' in resolved) return { ok: false, error: resolved.error };
+    const bad2 = await this.#durationProblem(resolved.req);
+    if (bad2) return { ok: false, error: bad2 };
     try {
       const registry = await this.#registry();
-      const spec = this.#spec(r);
+      const spec = this.#spec(resolved.req);
       const e = estimateBatch(registry, spec);
       if (r.mode === 'image') return { ok: true, ...e };
       return { ok: true, ...e, breakdown: await this.#breakdown(registry, spec) };
@@ -263,7 +329,10 @@ export class SkyloomService {
   /** `saveBytes` stores a video the provider returned inline (not as a URL) and gives back its path relative to the batch folder. */
   async run(r: BatchRequest, saveBytes?: (index: number, bytes: Uint8Array, mime: string) => Promise<string>): Promise<BatchOutcome | { error: string }> {
     const bad = validateBatch(r);
-    const bad2 = bad ?? (await this.#durationProblem(r));
+    if (bad) return { error: bad };
+    const resolved = await this.#resolveFirstFrame(r);
+    if ('error' in resolved) return { error: resolved.error };
+    const bad2 = await this.#durationProblem(resolved.req);
     if (bad2) return { error: bad2 };
     if (this.#abort) return { error: 'Đang có một lô chạy. Hãy chờ hoặc huỷ trước.' };
     const registry = await this.#registry();
@@ -275,14 +344,14 @@ export class SkyloomService {
       // Text expansion ("Enhance Prompt") already runs through the user's cheapest text provider
       // (openai-compat-text); the system prompt just differs by output kind. No new key is needed:
       // the same text provider the user configured for video expansion serves image batches too.
-      const { items } = await runBatch(queue, { ...this.#spec(r), system: r.mode === 'image' ? 'Viết một mô tả ảnh chi tiết, cụ thể, bằng một đoạn văn.' : 'Viết một mô tả cảnh quay ngắn, cụ thể, bằng một đoạn văn.' }, ac.signal);
+      const { items } = await runBatch(queue, { ...this.#spec(resolved.req), system: r.mode === 'image' ? 'Viết một mô tả ảnh chi tiết, cụ thể, bằng một đoạn văn.' : 'Viết một mô tả cảnh quay ngắn, cụ thể, bằng một đoạn văn.' }, ac.signal);
       return {
         spentMicro: budget.spent,
         cancelled: false,
         items: await Promise.all(items.map(async (i, n): Promise<ItemOutcome> => {
           if (!i.ok) return { idea: i.idea, ok: false, error: i.error };
           const media = i.video.output.media;
-          const base: ItemOutcome = { idea: i.idea, ok: true, provider: i.video.provider, costMicro: i.video.cost, prompt: i.prompt, ...(media?.url ? { mediaUrl: media.url } : {}) };
+          const base: ItemOutcome = { idea: i.idea, ok: true, provider: i.video.provider, costMicro: i.video.cost, prompt: i.prompt, ...(media?.url ? { mediaUrl: media.url } : {}), ...(i.image?.output.media?.url ? { stillUrl: i.image.output.media.url } : {}) };
           if (media?.bytes && !media.url) {
             if (!saveBytes) return { ...base, downloadError: 'Nhà cung cấp trả video trực tiếp nhưng không có nơi lưu (chế độ này không lưu file).' };
             try { return { ...base, file: await saveBytes(n, media.bytes, media.mime) }; } catch (e) { return { ...base, downloadError: (e as Error).message }; }

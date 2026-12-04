@@ -14,7 +14,7 @@ export interface VideoCall {
   durationSec: number;
   aspect: Aspect;
   resolution: '720p' | '1080p';
-  /** Optional first frame (image-to-video). */
+  /** Optional first frame (image-to-video): a public https URL, or a base64 data URI — fal accepts both for file inputs. */
   imageUrl?: string;
 }
 export type Call = TextCall | ImageCall | VideoCall;

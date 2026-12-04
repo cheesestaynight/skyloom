@@ -1,7 +1,7 @@
 import { createFalQueue } from './falQueue.ts';
 import type { Sleep } from '../sync.ts';
 import { ProviderError } from '../types.ts';
-import { falPreset, presetInput, presetUsdPerSecond } from './falPresets.ts';
+import { falPreset, presetInput, presetUnservable, presetUsdPerSecond } from './falPresets.ts';
 import type { Call, MicroUsd, Output, Provider, VideoCall } from '../types.ts';
 import { usd } from '../types.ts';
 
@@ -57,13 +57,20 @@ const defaultExtract = (r: unknown): string | undefined => {
 export function falVideo(c: FalVideoConfig): Provider {
   const preset = c.preset ? falPreset(c.preset) : undefined;
   if (c.preset && !preset) throw new Error(`Unknown fal preset "${c.preset}".`);
-  const rate = (v: VideoCall): number => {
-    const r = c.usdPerSecond ?? (preset ? presetUsdPerSecond(preset, c.model, c.extraInput, v.resolution) : undefined);
+  const rate = (v: VideoCall, extraOverride?: Record<string, unknown>): number => {
+    const extra = extraOverride === undefined ? c.extraInput : { ...c.extraInput, ...extraOverride };
+    const r = c.usdPerSecond ?? (preset ? presetUsdPerSecond(preset, c.model, extra, v.resolution) : undefined);
     if (r === undefined) throw new Error(`${c.id}: no price known. Enter the USD per second for ${c.model}.`);
     return r;
   };
   // Fail at construction, not mid-batch, when a price cannot be determined for either resolution the app offers.
-  if (c.usdPerSecond === undefined) for (const resolution of ['720p', '1080p'] as const) rate({ kind: 'video', prompt: '', durationSec: 1, aspect: '16:9', resolution });
+  // Both audio legs are exercised: audio is a user-flippable option, so a preset pricing only one leg must fail here, not on the first silent (or audio) call.
+  // An extraInput resolution override is priced too, so a 4K override on a preset with no 4K leg fails here instead of mispricing.
+  if (c.usdPerSecond === undefined) {
+    const resolutions = new Set(['720p', '1080p'] as const);
+    if (typeof c.extraInput?.resolution === 'string') resolutions.add(c.extraInput.resolution as '720p' | '1080p');
+    for (const resolution of resolutions) for (const audio of [true, false] as const) rate({ kind: 'video', prompt: '', durationSec: 1, aspect: '16:9', resolution }, { generate_audio: audio });
+  }
   const base0 = (v: VideoCall) => (preset ? presetInput(preset, v) : defaultInput(v));
   const build = c.buildInput ?? ((v: VideoCall) => ({ ...base0(v), ...c.extraInput }));
   const extract = c.extractUrl ?? defaultExtract;
@@ -77,7 +84,14 @@ export function falVideo(c: FalVideoConfig): Provider {
     ...(c.rpm !== undefined ? { rpm: c.rpm } : {}),
     maxConcurrent: c.maxConcurrent ?? 2,
     estimate(call: Call): MicroUsd {
-      return call.kind === 'video' ? usd(call.durationSec * rate(call)) : 0;
+      if (call.kind !== 'video') return 0;
+      // Refuse unservable calls before pricing: with Kling+Veo registered, a 5 s batch must not
+      // quote Veo Lite's cheaper price and then fail at run time.
+      if (preset) {
+        const why = presetUnservable(preset, call);
+        if (why) throw new ProviderError(why, { retryable: false });
+      }
+      return usd(call.durationSec * rate(call));
     },
     async run(call: Call, signal: AbortSignal): Promise<Output> {
       if (call.kind !== 'video') throw new ProviderError(`${c.id} only serves video.`, { retryable: false });

@@ -53,8 +53,9 @@ describe('auth gate', () => {
     const home = await get('/');
     expect(home.status).toBe(302);
     expect(home.headers.get('location')).toBe('/login');
-    for (const p of ['/api/info', '/api/providers', '/api/history', '/api/events', '/assets/a.js', '/media/x/videos/001.mp4']) expect((await get(p)).status, p).toBe(401);
+    for (const p of ['/api/info', '/api/providers', '/api/history', '/api/queue', '/api/spend', '/api/events', '/assets/a.js', '/media/x/videos/001.mp4']) expect((await get(p)).status, p).toBe(401);
     expect((await post('/api/run', {})).status).toBe(401);
+    expect((await post('/api/queue/cancel', { id: 'q-2026-01-01T00-00-00-000Z-0000' })).status).toBe(401);
   });
 
   it('login sets an HttpOnly SameSite=Strict cookie (Secure behind https) and unlocks the app with the web-mode marker', async () => {
@@ -136,22 +137,33 @@ describe('api', () => {
     expect(await (await get('/api/providers', cookie)).json()).toEqual([]);
   });
 
-  it('runs a demo batch in the background, reports it, and lists it in history', async () => {
+  it('queues a second batch instead of 409, runs both FIFO, and reports spend', async () => {
     await start();
     const cookie = await login();
     const req = { ideas: ['biển', 'núi'], durationSec: 4, aspect: '9:16', resolution: '720p', expandWithText: false, budgetUsd: 1, strategy: 'cheapest' };
     expect((await post('/api/estimate', req, { cookie }).then((r) => r.json())).ok).toBe(true);
     expect((await post('/api/run', { ...req, ideas: [] }, { cookie })).status).toBe(400);
-    expect((await post('/api/run', req, { cookie })).status).toBe(202);
-    expect((await post('/api/run', req, { cookie })).status).toBe(409); // already running
-    let cur: any;
-    for (let i = 0; i < 100; i++) { cur = await (await get('/api/run/current', cookie)).json(); if (cur.state !== 'running') break; await new Promise((r) => setTimeout(r, 50)); }
+    const first = await (await post('/api/run', req, { cookie })).json();
+    expect(first.job.position).toBe(1);
+    const second = await (await post('/api/run', req, { cookie })).json();
+    expect(second.job.position).toBe(2); // no more 409: the second batch waits its turn
+    let jobs: any[] = [];
+    for (let i = 0; i < 100; i++) { jobs = await (await get('/api/queue', cookie)).json(); if (jobs.length === 2 && jobs.every((j) => j.status === 'done')) break; await new Promise((r) => setTimeout(r, 50)); }
+    expect(jobs.map((j) => j.status)).toEqual(['done', 'done']);
+    expect(jobs[0].finishedAt).toBeLessThanOrEqual(jobs[1].finishedAt);
+    const cur: any = await (await get('/api/run/current', cookie)).json();
     expect(cur.state).toBe('done');
     expect(cur.outcome.items).toHaveLength(2);
     expect(cur.outcome.outputDir).toMatch(/^\d{4}-\d{2}-\d{2}T/); // a run id, not a server path
     expect(JSON.stringify(cur)).not.toContain(dir);
     const hist = (await (await get('/api/history', cookie)).json()) as Array<{ id: string; count: number }>;
+    expect(hist).toHaveLength(2);
     expect(hist[0]).toMatchObject({ id: cur.outcome.outputDir, count: 2 });
+    const spend: any = await (await get('/api/spend', cookie)).json();
+    expect(spend.spentToday).toBe(200_000); // 2 batches × 2 ideas × $0.05
+    expect(spend.remainingToday).toBe(9_800_000);
+    // unknown ids cannot be cancelled
+    expect((await post('/api/queue/cancel', { id: 'q-2026-01-01T00-00-00-000Z-0000' }, { cookie })).status).toBe(404);
   });
 
   it('streams queue events over SSE to a logged-in client only', async () => {

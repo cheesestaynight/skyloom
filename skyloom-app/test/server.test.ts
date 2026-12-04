@@ -55,6 +55,7 @@ describe('auth gate', () => {
     expect(home.headers.get('location')).toBe('/login');
     for (const p of ['/api/info', '/api/providers', '/api/history', '/api/queue', '/api/spend', '/api/events', '/assets/a.js', '/media/x/videos/001.mp4']) expect((await get(p)).status, p).toBe(401);
     expect((await post('/api/run', {})).status).toBe(401);
+    expect((await post('/api/draft', {})).status).toBe(401);
     expect((await post('/api/queue/cancel', { id: 'q-2026-01-01T00-00-00-000Z-0000' })).status).toBe(401);
   });
 
@@ -164,6 +165,19 @@ describe('api', () => {
     expect(spend.remainingToday).toBe(9_800_000);
     // unknown ids cannot be cancelled
     expect((await post('/api/queue/cancel', { id: 'q-2026-01-01T00-00-00-000Z-0000' }, { cookie })).status).toBe(404);
+  });
+
+  it('drafts a batch from a brief in demo mode and refuses an empty brief', async () => {
+    await start();
+    const cookie = await login();
+    const body = { brief: 'quán cà phê buổi sáng', count: 3, durationSec: 4, aspect: '9:16', resolution: '720p', budgetUsd: 1, strategy: 'cheapest' };
+    const r = await (await post('/api/draft', body, { cookie })).json();
+    expect(r.ok).toBe(true);
+    expect(r.draft.ideas).toHaveLength(1); // demo text provider returns a single line, not JSON
+    expect(r.draft.estimate).toMatchObject({ ok: true, total: 50_000 });
+    expect(r.draft.request.expandWithText).toBe(false);
+    const bad = await (await post('/api/draft', { ...body, brief: ' ' }, { cookie })).json();
+    expect(bad).toMatchObject({ ok: false, error: expect.stringContaining('dàn ý') });
   });
 
   it('streams queue events over SSE to a logged-in client only', async () => {

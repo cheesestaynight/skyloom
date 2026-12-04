@@ -4,10 +4,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SkyloomService, validateBatch, validateProvider } from '../src/service.ts';
+import { SkyloomService, validateBatch, validateDraft, validateProvider } from '../src/service.ts';
 import type { ConfigStore, KeyStore } from '../src/service.ts';
-import type { BatchRequest, ProviderConfig, ProviderInput } from '../src/shared/api.ts';
-import { memoryLedgerStore } from 'skyloom-core';
+import type { BatchRequest, DraftRequest, ProviderConfig, ProviderInput } from '../src/shared/api.ts';
+import { memoryLedgerStore, usd } from 'skyloom-core';
 import { memoryQueueStore, newJobId } from '../src/batchQueue.ts';
 import type { QueueJob } from '../src/shared/api.ts';
 import { jsonLedgerStore, jsonQueueStore } from '../electron/stores.ts';
@@ -684,5 +684,97 @@ describe('durable queue + spend ledger (step 4)', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('chat draft (step 5)', () => {
+  const draft = (over: Partial<DraftRequest> = {}): DraftRequest => ({ brief: 'quán cà phê buổi sáng', count: 3, durationSec: 8, aspect: '9:16', resolution: '720p', budgetUsd: 10, strategy: 'cheapest', ...over });
+  let close: (() => Promise<void>) | undefined;
+  afterEach(async () => { await close?.(); close = undefined; });
+
+  it('validates the brief and the count', () => {
+    expect(validateDraft(draft({ brief: ' ' }))).toBeTruthy();
+    expect(validateDraft(draft({ brief: 'x'.repeat(2001) }))).toBeTruthy();
+    expect(validateDraft(draft({ count: 0 }))).toBeTruthy();
+    expect(validateDraft(draft({ count: 101 }))).toBeTruthy();
+    expect(validateDraft(draft())).toBeUndefined();
+  });
+
+  it('without any provider, says a media provider is needed first', async () => {
+    const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()) });
+    expect(await s.draftBatch(draft())).toMatchObject({ ok: false, error: expect.stringContaining('nhà cung cấp') });
+  });
+
+  it('with a video provider but no text provider, says a text provider is needed', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config });
+    await s.saveProvider({ id: 'fal-v', label: 'v', kind: 'fal-video', baseUrl: '', model: 'v/m', usdPerSecond: 0.1, apiKey: 'x' });
+    expect(await s.draftBatch(draft())).toMatchObject({ ok: false, error: expect.stringContaining('nhà cung cấp chữ') });
+  });
+
+  it('with a text provider but no video provider, refuses before spending a draft call', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config });
+    await s.saveProvider(prov());
+    expect(await s.draftBatch(draft())).toMatchObject({ ok: false, error: expect.stringContaining('nhà cung cấp') });
+  });
+
+  it('a chain draft needs an image provider too', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config });
+    await s.saveProvider(prov());
+    expect(await s.draftBatch(draft({ mode: 'chain' }))).toMatchObject({ ok: false, error: expect.stringContaining('nhà cung cấp') });
+  });
+
+  it('drafts ideas from the text provider and quotes them like a batch', async () => {
+    const ideas = ['Cà phê phin nhỏ giọt buổi sáng', 'Bàn gỗ, nắng xiên qua cửa sổ', 'Barista rót sữa tạo hình trái tim'];
+    const server = createServer((rq, rs) => { rs.setHeader('content-type', 'application/json'); rs.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(ideas) } }] })); });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    close = () => new Promise((r) => server.close(() => r()));
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, demo: true, demoDelayMs: 1, retryBaseMs: 1 });
+    await s.saveProvider(prov({ baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` }));
+    const r = await s.draftBatch(draft());
+    expect(r.ok).toBe(true);
+    if (!r.ok) throw new Error('expected ok');
+    expect(r.draft.ideas).toEqual(ideas);
+    expect(r.draft.request.expandWithText).toBe(false);
+    expect(r.draft.request.ideas).toEqual(ideas);
+    expect(r.draft.estimate).toMatchObject({ ok: true, total: 150_000 }); // 3 × $0.05 demo video
+  });
+
+  it('demo mode drafts one idea from the mock text provider (single line, not JSON)', async () => {
+    const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()), demo: true, demoDelayMs: 1, retryBaseMs: 1 });
+    const r = await s.draftBatch(draft({ count: 5 }));
+    expect(r.ok).toBe(true);
+    if (!r.ok) throw new Error('expected ok');
+    expect(r.draft.ideas).toHaveLength(1);
+    expect(r.draft.estimate).toMatchObject({ ok: true, total: 50_000 });
+  });
+
+  it('refuses a draft whose combined quote breaks the $10/day cap', async () => {
+    const now = Date.now();
+    const ledger = memoryLedgerStore();
+    ledger.data.entries.push({ at: now, amount: usd(9.96) });
+    const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()), demo: true, demoDelayMs: 1, retryBaseMs: 1, ledger, now: () => now });
+    const r = await s.draftBatch(draft({ count: 3 })); // the mock drafts 1 idea × $0.05, only $0.04 left today
+    expect(r).toMatchObject({ ok: false, error: expect.stringContaining('$10/ngày') });
+  });
+
+  it('an approved draft enqueues through the normal queue path', async () => {
+    const ideas = ['a', 'b'];
+    const server = createServer((rq, rs) => { rs.setHeader('content-type', 'application/json'); rs.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(ideas) } }] })); });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    close = () => new Promise((r) => server.close(() => r()));
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, demo: true, demoDelayMs: 1, retryBaseMs: 1 });
+    await s.saveProvider(prov({ baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` }));
+    const r = await s.draftBatch(draft({ count: 2 }));
+    if (!r.ok) throw new Error('expected ok');
+    const enq = await s.enqueue(r.draft.request);
+    expect(enq.ok).toBe(true);
+    if (!enq.ok) throw new Error('expected enqueue ok');
+    expect(enq.job.request.ideas).toEqual(ideas);
+    expect(enq.job.estimateMicro).toBe(100_000);
   });
 });

@@ -314,3 +314,64 @@ describe('fal image provider', () => {
     expect(await s.estimate(req({ durationSec: 1 }))).toMatchObject({ ok: false });
   });
 });
+
+describe('fal nano banana provider', () => {
+  const nano = (over: Partial<ProviderInput> = {}): ProviderInput => ({ id: 'fal-nb', label: 'nano', kind: 'fal-nano-banana', baseUrl: '', model: '', apiKey: 'fal-secret', ...over });
+  const smallPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  let close: (() => Promise<void>) | undefined;
+  afterEach(async () => { await close?.(); close = undefined; });
+
+  it('listed models need no price; another model does; defaults are stored and the key is not', async () => {
+    expect(validateProvider(nano())).toBeUndefined();
+    expect(validateProvider(nano({ model: 'fal-ai/nano-banana-pro' }))).toBeUndefined();
+    expect(validateProvider(nano({ model: 'vendor/other' }))).toMatch(/mỗi ảnh/);
+    expect(validateProvider(nano({ model: 'vendor/other', usdPerImage: 0.02 }))).toBeUndefined();
+    expect(validateProvider(nano({ usdPerImage: -1 }))).toMatch(/không hợp lệ/);
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config });
+    expect((await s.saveProvider(nano())).ok).toBe(true);
+    expect(m.cfg[0]).toMatchObject({ kind: 'fal-nano-banana', baseUrl: 'https://queue.fal.run', model: 'fal-ai/nano-banana' });
+    expect(JSON.stringify(m.cfg)).not.toContain('fal-secret');
+  });
+
+  it('batch validation bounds the count and the reference images', () => {
+    expect(validateBatch(req({ mode: 'image', imagesPerIdea: 0 }))).toMatch(/1 đến 10/);
+    expect(validateBatch(req({ mode: 'image', imagesPerIdea: 11 }))).toMatch(/1 đến 10/);
+    expect(validateBatch(req({ mode: 'image', imagesPerIdea: 10 }))).toBeUndefined();
+    expect(validateBatch(req({ mode: 'image', referenceImages: ['data:image/gif;base64,AAAA'] }))).toMatch(/JPG, PNG/);
+    expect(validateBatch(req({ mode: 'image', referenceImages: [smallPng] }))).toBeUndefined();
+    expect(validateBatch(req({ referenceImages: [smallPng] }))).toMatch(/lô ảnh/);
+  });
+
+  it('image mode: quotes per image × count, runs N images per idea, edit endpoint with references', async () => {
+    const seen: any[] = [];
+    let origin = '';
+    const server = createServer((rq, rs) => {
+      let raw = '';
+      rq.on('data', (d) => (raw += d));
+      rq.on('end', () => {
+        rs.setHeader('content-type', 'application/json');
+        if (rq.method === 'POST') { seen.push({ url: rq.url, body: JSON.parse(raw) }); rs.end(JSON.stringify({ request_id: 'r', status_url: `${origin}/m/requests/r/status`, response_url: `${origin}/m/requests/r/response` })); }
+        else if (rq.url!.endsWith('/status')) rs.end(JSON.stringify({ status: 'COMPLETED' }));
+        else rs.end(JSON.stringify({ images: [{ url: 'https://cdn.example/nb.png', content_type: 'image/png' }] }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    close = () => new Promise((r) => server.close(() => r()));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, retryBaseMs: 1, pollIntervalMs: 1 });
+    await s.saveProvider(nano({ baseUrl: origin }));
+    const r = req({ mode: 'image', ideas: ['mèo', 'chó'], durationSec: 1, aspect: '1:1', budgetUsd: 10, imagesPerIdea: 3, referenceImages: [smallPng] });
+    const est = await s.estimate(r);
+    expect(est).toMatchObject({ ok: true, perItem: Math.round(0.0398 * 3 * 1e6), total: Math.round(0.0398 * 3 * 2 * 1e6) });
+    expect((est as any).text).toContain('3 ảnh mỗi ý tưởng');
+    const out = await s.run(r);
+    if ('error' in out) throw new Error(out.error);
+    expect(out.items).toHaveLength(6);
+    expect(out.items.map((i) => [i.ok, i.provider, i.mediaUrl])).toEqual(Array(6).fill([true, 'fal-nb', 'https://cdn.example/nb.png']));
+    expect(seen.map((x) => x.url)).toEqual(Array(6).fill('/fal-ai/nano-banana/edit'));
+    expect(seen.every((x) => x.body.image_urls?.length === 1 && x.body.num_images === 1)).toBe(true);
+    expect(out.spentMicro).toBe(Math.round(0.0398 * 6 * 1e6));
+  });
+});

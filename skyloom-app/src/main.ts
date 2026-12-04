@@ -66,6 +66,32 @@ async function batchView(): Promise<HTMLElement> {
   const budget = h('input', { type: 'number', min: 0, step: 0.5, value: 1 });
   const strategy = h('select', {}, h('option', { value: 'cheapest' }, 'Rẻ nhất trước'), h('option', { value: 'priority' }, 'Theo thứ tự nhà cung cấp'));
   const expand = h('input', { type: 'checkbox', checked: true });
+  const count = h('input', { type: 'number', min: 1, max: 10, value: 1 });
+  const countField = field('Số ảnh mỗi ý tưởng', count, 'Chỉ cho lô ảnh, từ 1 đến 10.');
+  const refNote = h('div', { class: 'hint', 'aria-live': 'polite' });
+  const refInput = h('input', { type: 'file', accept: '.jpg,.jpeg,.png,.webp', multiple: true, hidden: true });
+  const refField = field('Ảnh tham chiếu', h('label', { class: 'btn ghost filebtn' }, 'Chọn ảnh (JPG/PNG/WEBP, ≤ 50 MB)', refInput), 'Tối đa 14 ảnh, dùng để tạo ảnh từ ảnh tham chiếu (Nano Banana edit).');
+  let refs: string[] = [];
+  /** Read picked files as data URIs (the batch request carries them; no file-hosting service). Rejects wrong types and >50 MB files. */
+  const importRefs = async (files: FileList | null): Promise<void> => {
+    if (!files?.length) return;
+    const readAsDataUrl = (file: File): Promise<string> => new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result));
+      r.onerror = () => reject(new Error('Không đọc được file.'));
+      r.readAsDataURL(file);
+    });
+    const picked: string[] = [];
+    const skipped: string[] = [];
+    for (const file of files) {
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) { skipped.push(`${file.name} (không phải JPG/PNG/WEBP)`); continue; }
+      if (file.size > 50 * 1024 * 1024) { skipped.push(`${file.name} (lớn hơn 50 MB)`); continue; }
+      try { picked.push(await readAsDataUrl(file)); } catch { skipped.push(`${file.name} (không đọc được)`); }
+    }
+    refs = picked.slice(0, 14);
+    refNote.textContent = [`Đã chọn ${refs.length} ảnh tham chiếu.${picked.length > 14 ? ' Chỉ giữ 14 ảnh đầu.' : ''}`, ...(skipped.length ? [`Bỏ qua: ${skipped.join('; ')}.`] : [])].join(' ');
+  };
+  refInput.addEventListener('change', () => { void importRefs(refInput.files); refInput.value = ''; });
   const estimateBox = h('div', { class: 'estimate', 'aria-live': 'polite' });
   const list = h('ul', { class: 'items' });
   const summary = h('div', { class: 'summary', 'aria-live': 'polite' });
@@ -73,13 +99,18 @@ async function batchView(): Promise<HTMLElement> {
   const cancelBtn = h('button', { class: 'btn ghost', disabled: true }, 'Huỷ');
   const estBtn = h('button', { class: 'btn ghost' }, 'Xem báo giá');
 
-  const request = (): BatchRequest => ({
-    mode: (mode as HTMLSelectElement).value as 'video' | 'image',
-    ideas: ideas.value.split('\n').map((s) => s.trim()).filter(Boolean),
-    durationSec: Number((dur as HTMLInputElement).value), aspect: (aspect as HTMLSelectElement).value as BatchRequest['aspect'],
-    resolution: (res as HTMLSelectElement).value as BatchRequest['resolution'], expandWithText: (expand as HTMLInputElement).checked,
-    budgetUsd: Number((budget as HTMLInputElement).value), strategy: (strategy as HTMLSelectElement).value as BatchRequest['strategy'],
-  });
+  const request = (): BatchRequest => {
+    const image = (mode as HTMLSelectElement).value === 'image';
+    return {
+      mode: (mode as HTMLSelectElement).value as 'video' | 'image',
+      ideas: ideas.value.split('\n').map((s) => s.trim()).filter(Boolean),
+      durationSec: Number((dur as HTMLInputElement).value), aspect: (aspect as HTMLSelectElement).value as BatchRequest['aspect'],
+      resolution: (res as HTMLSelectElement).value as BatchRequest['resolution'], expandWithText: (expand as HTMLInputElement).checked,
+      budgetUsd: Number((budget as HTMLInputElement).value), strategy: (strategy as HTMLSelectElement).value as BatchRequest['strategy'],
+      ...(image ? { imagesPerIdea: Math.min(10, Math.max(1, Number((count as HTMLInputElement).value) || 1)) } : {}),
+      ...(image && refs.length ? { referenceImages: [...refs] } : {}),
+    };
+  };
   const rows = new Map<number, { st: HTMLElement; sub: HTMLElement }>();
   const setStatus = (i: number, text: string, cls = '', sub?: string) => {
     const r = rows.get(i); if (!r) return;
@@ -107,9 +138,15 @@ async function batchView(): Promise<HTMLElement> {
     if (!est.ok) { estimateBox.className = 'estimate err'; estimateBox.textContent = est.error; return; }
     estimateBox.className = 'estimate'; estimateBox.textContent = est.text;
     rows.clear(); list.replaceChildren(); summary.textContent = '';
+    // One row per generated image: with N images per idea the rows run flat in the same order
+    // runBatch returns items, so each outcome lands on its own row.
+    const n = req.mode === 'image' ? (req.imagesPerIdea ?? 1) : 1;
     req.ideas.forEach((idea, i) => {
-      const st = h('span', { class: 'st' }, 'Đang chờ'); const sub = h('span', { class: 'sub' });
-      rows.set(i, { st, sub }); list.append(h('li', {}, h('span', { class: 'idea', title: idea }, idea), st, sub));
+      for (let k = 0; k < n; k++) {
+        const idx = i * n + k;
+        const st = h('span', { class: 'st' }, 'Đang chờ'); const sub = h('span', { class: 'sub' });
+        rows.set(idx, { st, sub }); list.append(h('li', {}, h('span', { class: 'idea', title: idea }, n > 1 ? `${idea} · ảnh ${k + 1}/${n}` : idea), st, sub));
+      }
     });
     (runBtn as HTMLButtonElement).disabled = true; (cancelBtn as HTMLButtonElement).disabled = false;
     const out = await api.run(req);
@@ -134,12 +171,18 @@ async function batchView(): Promise<HTMLElement> {
       h('div', { class: 'row' }, h('label', { class: 'btn ghost filebtn' }, 'Nhập từ file .txt / .csv', fileInput), fileNote),
       h('div', { class: 'grid mt12' },
         field('Tạo', mode), field('Độ dài (giây)', dur), field('Tỉ lệ', aspect), field('Độ nét', res),
-        field('Ngân sách tối đa (USD)', budget, 'Dừng cứng khi chạm trần.'), field('Chọn nhà cung cấp', strategy)),
+        field('Ngân sách tối đa (USD)', budget, 'Dừng cứng khi chạm trần.'), field('Chọn nhà cung cấp', strategy),
+        countField, refField),
+      refNote,
       h('label', { class: 'check' }, expand, 'Dùng văn bản AI mở rộng mỗi ý tưởng thành mô tả cảnh quay trước'),
       h('div', { class: 'row' }, estBtn, runBtn, cancelBtn), estimateBox),
     h('div', { class: 'card' }, h('h2', {}, 'Tiến độ'), list, summary));
   // Stills have no duration or resolution, and "expand with text" is only about prompts, so it stays available.
-  const syncMode = () => { const image = (mode as HTMLSelectElement).value === 'image'; for (const el of [dur, res]) el.closest('.fld')!.toggleAttribute('hidden', image); };
+  const syncMode = () => {
+    const image = (mode as HTMLSelectElement).value === 'image';
+    for (const el of [dur, res]) el.closest('.fld')!.toggleAttribute('hidden', image);
+    for (const el of [countField, refField, refNote]) el.toggleAttribute('hidden', !image);
+  };
   mode.addEventListener('change', syncMode);
   syncMode();
   return view;
@@ -168,8 +211,9 @@ async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLEl
   const list = await api.listProviders();
   const msg = h('div', { class: 'msg', 'aria-live': 'polite' });
   const f = {
-    kind: h('select', {}, h('option', { value: 'openai-compat-text' }, 'Văn bản (chat-completions)'), h('option', { value: 'fal-video' }, 'Video (fal.ai)'), h('option', { value: 'gemini-omni-video' }, 'Video (Gemini Omni)'), h('option', { value: 'fal-image' }, 'Ảnh (fal.ai)')),
+    kind: h('select', {}, h('option', { value: 'openai-compat-text' }, 'Văn bản (chat-completions)'), h('option', { value: 'fal-video' }, 'Video (fal.ai)'), h('option', { value: 'gemini-omni-video' }, 'Video (Gemini Omni)'), h('option', { value: 'fal-image' }, 'Ảnh (fal.ai)'), h('option', { value: 'fal-nano-banana' }, 'Ảnh Nano Banana (fal.ai)')),
     pmp: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD/megapixel (để trống = giá niêm yết của flux/schnell)' }),
+    pimg: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD/ảnh (để trống = giá niêm yết Nano Banana)' }),
     fixed: h('input', { type: 'number', min: 1, step: 'any', placeholder: 'tuỳ chọn, vd: 10' }),
     preset: h('select', {}, h('option', { value: '' }, 'Tuỳ chỉnh (dạng request chung)'), ...FAL_PRESETS.map((x) => h('option', { value: x.id }, x.label))),
     usdPerSecond: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD/giây (để trống = giá niêm yết của mẫu fal)' }),
@@ -190,6 +234,7 @@ async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLEl
     show(f.fixed, k === 'gemini-omni-video');
     show(f.usdPerSecond, k === 'fal-video' || k === 'gemini-omni-video');
     show(f.pmp, k === 'fal-image');
+    show(f.pimg, k === 'fal-nano-banana');
     show(f.extra, k !== 'openai-compat-text');
     for (const el of textOnly) show(el, k === 'openai-compat-text');
   };
@@ -207,7 +252,7 @@ async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLEl
     const p: ProviderInput = {
       id: f.id.value.trim(), label: f.label.value.trim(), kind: f.kind.value as ProviderInput['kind'], baseUrl: f.baseUrl.value.trim(), model: f.model.value.trim(), apiKey: f.key.value,
       ...(num(f.rpm) !== undefined ? { rpm: num(f.rpm)! } : {}), ...(f.kind.value === 'openai-compat-text' && num(f.pin) !== undefined ? { usdPerMillionIn: num(f.pin)! } : {}), ...(f.kind.value === 'openai-compat-text' && num(f.pout) !== undefined ? { usdPerMillionOut: num(f.pout)! } : {}),
-      ...(f.kind.value === 'fal-video' && f.preset.value ? { preset: f.preset.value } : {}), ...(f.kind.value === 'gemini-omni-video' && num(f.fixed) !== undefined ? { fixedSeconds: num(f.fixed)! } : {}), ...(video && num(f.usdPerSecond) !== undefined ? { usdPerSecond: num(f.usdPerSecond)! } : {}), ...(f.kind.value === 'fal-image' && num(f.pmp) !== undefined ? { usdPerMegapixel: num(f.pmp)! } : {}), ...(extraInput ? { extraInput } : {}),
+      ...(f.kind.value === 'fal-video' && f.preset.value ? { preset: f.preset.value } : {}), ...(f.kind.value === 'gemini-omni-video' && num(f.fixed) !== undefined ? { fixedSeconds: num(f.fixed)! } : {}), ...(video && num(f.usdPerSecond) !== undefined ? { usdPerSecond: num(f.usdPerSecond)! } : {}), ...(f.kind.value === 'fal-image' && num(f.pmp) !== undefined ? { usdPerMegapixel: num(f.pmp)! } : {}), ...(f.kind.value === 'fal-nano-banana' && num(f.pimg) !== undefined ? { usdPerImage: num(f.pimg)! } : {}), ...(extraInput ? { extraInput } : {}),
     };
     const r = await api.saveProvider(p);
     f.key.value = ''; // never keep the key in the page after sending it
@@ -218,13 +263,13 @@ async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLEl
     ...(secureKeys ? [] : [h('div', { class: 'note' }, 'Máy này chưa có kho khoá an toàn của hệ điều hành, nên ứng dụng sẽ không lưu khoá API.')]),
     h('div', { class: 'card' }, h('h2', {}, 'Nhà cung cấp đã thêm'),
       list.length === 0 ? h('div', { class: 'hint' }, 'Chưa có nhà cung cấp nào.') :
-        h('table', {}, h('tbody', {}, ...list.map((p) => h('tr', {}, h('td', {}, p.label), h('td', {}, p.kind === 'openai-compat-text' ? 'văn bản' : p.kind === 'fal-image' ? 'ảnh' : 'video'), h('td', {}, p.model), h('td', {}, p.baseUrl),
+        h('table', {}, h('tbody', {}, ...list.map((p) => h('tr', {}, h('td', {}, p.label), h('td', {}, p.kind === 'openai-compat-text' ? 'văn bản' : p.kind === 'fal-image' || p.kind === 'fal-nano-banana' ? 'ảnh' : 'video'), h('td', {}, p.model), h('td', {}, p.baseUrl),
           h('td', {}, h('button', { class: 'btn ghost', onclick: async () => { await api.removeProvider(p.id); void render(); } }, 'Xoá')))))),
       h('div', { class: 'hint mt10' }, 'Khoá API được gửi một lần tới tiến trình chính, mã hoá bằng kho khoá hệ điều hành và không bao giờ đọc ngược lại ra giao diện.')),
     h('div', { class: 'card' }, h('h2', {}, 'Thêm nhà cung cấp'),
       h('div', { class: 'grid' }, field('Loại', f.kind), field('Mã', f.id), field('Tên', f.label), field('Địa chỉ API', f.baseUrl, 'Phải là https.'), field('Model', f.model, 'fal: mã endpoint của model, lấy từ trang model.'), field('Khoá API', f.key),
         field('Giới hạn request/phút', f.rpm), field('Giá vào (USD/1M token)', f.pin), field('Giá ra (USD/1M token)', f.pout),
-        field('Mẫu model video', f.preset, 'Mẫu quyết định tên tham số và độ dài hỗ trợ. Chọn mẫu sẽ điền gợi ý vào ô Model.'), field('Số giây tính tiền mỗi clip', f.fixed, 'Chỉ khi model luôn làm clip cùng độ dài: app dùng số này để báo giá và giữ trần ngân sách.'), field('Giá mỗi megapixel ảnh (USD)', f.pmp, 'fal flux/schnell: $0.003 mỗi megapixel (niêm yết 17/10/2026) nên có thể để trống; model khác phải tự nhập. Ảnh 576×1024 ≈ 0,59 megapixel.'), field('Giá mỗi giây video (USD)', f.usdPerSecond, 'App dùng số này để báo giá và giữ trần ngân sách. Với mẫu fal (Kling v3 Standard tắt âm thanh: $0.084; Wan 2.7: $0.10 ở 720p, $0.15 ở 1080p) có thể để trống để dùng giá niêm yết; nếu đổi model hoặc bật âm thanh thì phải tự nhập.'),
+        field('Mẫu model video', f.preset, 'Mẫu quyết định tên tham số và độ dài hỗ trợ. Chọn mẫu sẽ điền gợi ý vào ô Model.'), field('Số giây tính tiền mỗi clip', f.fixed, 'Chỉ khi model luôn làm clip cùng độ dài: app dùng số này để báo giá và giữ trần ngân sách.'), field('Giá mỗi megapixel ảnh (USD)', f.pmp, 'fal flux/schnell: $0.003 mỗi megapixel (niêm yết 17/10/2026) nên có thể để trống; model khác phải tự nhập. Ảnh 576×1024 ≈ 0,59 megapixel.'), field('Giá mỗi ảnh Nano Banana (USD)', f.pimg, 'Nano Banana: $0,0398/ảnh; Pro: $0,15/ảnh (niêm yết 4/12/2026) nên có thể để trống; model khác phải tự nhập. Model mặc định là fal-ai/nano-banana; nhập fal-ai/nano-banana-pro để dùng Pro.'), field('Giá mỗi giây video (USD)', f.usdPerSecond, 'App dùng số này để báo giá và giữ trần ngân sách. Với mẫu fal (Kling v3 Standard tắt âm thanh: $0.084; Wan 2.7: $0.10 ở 720p, $0.15 ở 1080p) có thể để trống để dùng giá niêm yết; nếu đổi model hoặc bật âm thanh thì phải tự nhập.'),
         field('Tham số bổ sung (JSON)', f.extra, 'Tham số riêng của model, gộp vào request. Mặc định app gửi prompt, duration, aspect_ratio, resolution.')),
       h('div', { class: 'row' }, save), msg),
     h('div', { class: 'note' }, list.some((p) => p.kind !== 'openai-compat-text') ? 'Đã có nhà cung cấp video. Tên tham số và dạng kết quả khác nhau theo từng model: hãy chạy thử một lô nhỏ trước. Gemini Omni nhận tỉ lệ (9:16 hoặc 16:9) và độ nét từ lô, nhưng không cho chọn độ dài clip: ô "độ dài" chỉ dùng để báo giá, nên hãy điền "Số giây tính tiền mỗi clip" theo độ dài thực tế bạn thấy.' : demo ? 'Chưa có nhà cung cấp video. Chế độ chạy thử dùng nhà cung cấp giả để bạn xem trọn luồng.' : 'Chưa có nhà cung cấp video nên chưa chạy được lô thật. Hãy thêm một nhà cung cấp loại "Video (fal.ai)" hoặc "Video (Gemini Omni)".'));

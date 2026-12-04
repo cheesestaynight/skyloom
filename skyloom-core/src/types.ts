@@ -7,7 +7,7 @@ export type Kind = 'text' | 'image' | 'video';
 export type Aspect = '9:16' | '16:9' | '1:1';
 
 export interface TextCall { kind: 'text'; prompt: string; system?: string; maxTokens?: number }
-export interface ImageCall { kind: 'image'; prompt: string; width?: number; height?: number }
+export interface ImageCall { kind: 'image'; prompt: string; width?: number; height?: number; /** Reference images for image-to-image (public https URLs or base64 data URIs). */ imageUrls?: string[] }
 export interface VideoCall {
   kind: 'video';
   prompt: string;

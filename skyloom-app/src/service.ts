@@ -1,4 +1,4 @@
-import { Budget, JobQueue, NoProviderError, Registry, estimateBatch, mockProvider, FAL_PRESETS, FLUX_SCHNELL, falImage, falPreset, falVideo, presetCanPrice, geminiOmniVideo, openAiCompatText, runBatch, usd } from 'skyloom-core';
+import { Budget, JobQueue, NoProviderError, Registry, estimateBatch, mockProvider, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falNanoBanana, falPreset, falVideo, presetCanPrice, geminiOmniVideo, openAiCompatText, runBatch, usd, validateReferenceImages } from 'skyloom-core';
 import type { BatchSpec, QueueEvent } from 'skyloom-core';
 import type { BatchOutcome, BatchRequest, EstimateResult, ItemOutcome, ProviderConfig, ProviderInput } from './shared/api.ts';
 
@@ -28,6 +28,7 @@ export interface ServiceOptions {
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const FAL_DEFAULT_URL = 'https://queue.fal.run';
 export const FAL_IMAGE_DEFAULT_MODEL = FLUX_SCHNELL.model;
+export const FAL_NANO_BANANA_DEFAULT_MODEL = NANO_BANANA.model;
 export const OMNI_DEFAULT_URL = 'https://generativelanguage.googleapis.com';
 export const OMNI_DEFAULT_MODEL = 'gemini-omni-1.2-flash';
 
@@ -35,23 +36,30 @@ export const OMNI_DEFAULT_MODEL = 'gemini-omni-1.2-flash';
 export function validateProvider(p: ProviderInput): string | undefined {
   if (!ID.test(p.id)) return 'Mã nhà cung cấp chỉ gồm chữ thường, số và dấu gạch ngang (tối đa 40 ký tự).';
   if (!p.label.trim()) return 'Cần đặt tên hiển thị.';
-  if (!p.model.trim() && p.kind !== 'gemini-omni-video' && p.kind !== 'fal-image') return 'Cần nhập tên model.';
+  if (!p.model.trim() && p.kind !== 'gemini-omni-video' && p.kind !== 'fal-image' && p.kind !== 'fal-nano-banana') return 'Cần nhập tên model.';
   if (!p.apiKey.trim()) return 'Cần nhập khoá API.';
-  if (p.kind !== 'openai-compat-text' && p.kind !== 'fal-video' && p.kind !== 'gemini-omni-video' && p.kind !== 'fal-image') return 'Loại nhà cung cấp không hợp lệ.';
+  if (p.kind !== 'openai-compat-text' && p.kind !== 'fal-video' && p.kind !== 'gemini-omni-video' && p.kind !== 'fal-image' && p.kind !== 'fal-nano-banana') return 'Loại nhà cung cấp không hợp lệ.';
   const fal = p.kind === 'fal-video';
   const omni = p.kind === 'gemini-omni-video';
   const image = p.kind === 'fal-image';
+  const nano = p.kind === 'fal-nano-banana';
   let u: URL;
-  try { u = new URL((fal || omni || image) && !p.baseUrl.trim() ? (omni ? OMNI_DEFAULT_URL : FAL_DEFAULT_URL) : p.baseUrl); } catch { return 'Địa chỉ API không hợp lệ.'; }
+  try { u = new URL((fal || omni || image || nano) && !p.baseUrl.trim() ? (omni ? OMNI_DEFAULT_URL : FAL_DEFAULT_URL) : p.baseUrl); } catch { return 'Địa chỉ API không hợp lệ.'; }
   const loopback = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
   if (u.protocol !== 'https:' && !(u.protocol === 'http:' && loopback)) return 'Địa chỉ API phải dùng https (chỉ http khi là localhost).';
   if (u.username || u.password) return 'Không đặt tài khoản/mật khẩu trong địa chỉ API.';
-  for (const [k, v] of [['rpm', p.rpm], ['giá vào', p.usdPerMillionIn], ['giá ra', p.usdPerMillionOut], ['giá mỗi giây', p.usdPerSecond], ['giá mỗi megapixel', p.usdPerMegapixel], ['số giây tính tiền', p.fixedSeconds]] as const) {
+  for (const [k, v] of [['rpm', p.rpm], ['giá vào', p.usdPerMillionIn], ['giá ra', p.usdPerMillionOut], ['giá mỗi giây', p.usdPerSecond], ['giá mỗi megapixel', p.usdPerMegapixel], ['giá mỗi ảnh', p.usdPerImage], ['số giây tính tiền', p.fixedSeconds]] as const) {
     if (v !== undefined && (!Number.isFinite(v) || v < 0)) return `Giá trị "${k}" không hợp lệ.`;
   }
   if (image) {
     // The listed price only covers the default model; any other model needs the user's number.
     if (p.usdPerMegapixel === undefined && (p.model.trim() || FAL_IMAGE_DEFAULT_MODEL) !== FAL_IMAGE_DEFAULT_MODEL) return 'Với model này hãy nhập giá mỗi megapixel (xem trang model trên fal).';
+    if (p.extraInput !== undefined && (typeof p.extraInput !== 'object' || p.extraInput === null || Array.isArray(p.extraInput) || JSON.stringify(p.extraInput).length > 4000)) return 'Tham số bổ sung phải là một đối tượng JSON nhỏ.';
+  }
+  if (nano) {
+    // Listed prices only cover the two Nano Banana models; any other model needs the user's number.
+    const model = p.model.trim() || FAL_NANO_BANANA_DEFAULT_MODEL;
+    if (p.usdPerImage === undefined && model !== NANO_BANANA.model && model !== NANO_BANANA_PRO.model) return 'Với model này hãy nhập giá mỗi ảnh (xem trang model trên fal).';
     if (p.extraInput !== undefined && (typeof p.extraInput !== 'object' || p.extraInput === null || Array.isArray(p.extraInput) || JSON.stringify(p.extraInput).length > 4000)) return 'Tham số bổ sung phải là một đối tượng JSON nhỏ.';
   }
   if (omni && p.fixedSeconds !== undefined && p.fixedSeconds <= 0) return 'Số giây tính tiền phải lớn hơn 0.';
@@ -74,6 +82,13 @@ export function validateBatch(r: BatchRequest): string | undefined {
   if (r.ideas.some((i) => typeof i !== 'string' || i.length === 0 || i.length > 2000)) return 'Mỗi ý tưởng cần có chữ và không quá 2000 ký tự.';
   if (!Number.isFinite(r.durationSec) || r.durationSec < 1 || r.durationSec > 120) return 'Độ dài clip phải từ 1 đến 120 giây.';
   if (!Number.isFinite(r.budgetUsd) || r.budgetUsd < 0 || r.budgetUsd > 100_000) return 'Ngân sách không hợp lệ.';
+  if (r.mode === 'image') {
+    if (r.imagesPerIdea !== undefined && (!Number.isInteger(r.imagesPerIdea) || r.imagesPerIdea < 1 || r.imagesPerIdea > 10)) return 'Số ảnh mỗi ý tưởng phải từ 1 đến 10.';
+    if (r.referenceImages !== undefined) {
+      const bad = validateReferenceImages(r.referenceImages);
+      if (bad) return bad;
+    }
+  } else if (r.referenceImages !== undefined) return 'Ảnh tham chiếu chỉ dùng cho lô ảnh.';
   return undefined;
 }
 
@@ -93,6 +108,7 @@ export class SkyloomService {
     const { apiKey, ...rest } = p;
     const cfg: ProviderConfig = p.kind === 'fal-video' ? { ...rest, baseUrl: rest.baseUrl.trim() || FAL_DEFAULT_URL }
       : p.kind === 'fal-image' ? { ...rest, baseUrl: rest.baseUrl.trim() || FAL_DEFAULT_URL, model: rest.model.trim() || FAL_IMAGE_DEFAULT_MODEL }
+      : p.kind === 'fal-nano-banana' ? { ...rest, baseUrl: rest.baseUrl.trim() || FAL_DEFAULT_URL, model: rest.model.trim() || FAL_NANO_BANANA_DEFAULT_MODEL }
       : p.kind === 'gemini-omni-video' ? { ...rest, baseUrl: rest.baseUrl.trim() || OMNI_DEFAULT_URL, model: rest.model.trim() || OMNI_DEFAULT_MODEL }
       : rest;
     const list = (await this.#o.config.load()).filter((x) => x.id !== cfg.id);
@@ -123,6 +139,12 @@ export class SkyloomService {
           ...(c.usdPerMegapixel !== undefined ? { usdPerMegapixel: c.usdPerMegapixel } : {}), ...(c.extraInput ? { extraInput: c.extraInput } : {}),
           ...(c.rpm !== undefined ? { rpm: c.rpm } : {}), ...(this.#o.pollIntervalMs !== undefined ? { pollIntervalMs: this.#o.pollIntervalMs } : {}), ...f,
         }));
+      } else if (c.kind === 'fal-nano-banana') {
+        registry.register(falNanoBanana({
+          id: c.id, label: c.label, apiKey, model: c.model || FAL_NANO_BANANA_DEFAULT_MODEL, baseUrl: c.baseUrl || FAL_DEFAULT_URL,
+          ...(c.usdPerImage !== undefined ? { usdPerImage: c.usdPerImage } : {}), ...(c.extraInput ? { extraInput: c.extraInput } : {}),
+          ...(c.rpm !== undefined ? { rpm: c.rpm } : {}), ...(this.#o.pollIntervalMs !== undefined ? { pollIntervalMs: this.#o.pollIntervalMs } : {}), ...f,
+        }));
       } else if (c.kind === 'gemini-omni-video') {
         registry.register(geminiOmniVideo({
           id: c.id, label: c.label, apiKey, model: c.model || OMNI_DEFAULT_MODEL, usdPerSecond: c.usdPerSecond ?? 0, baseUrl: c.baseUrl || OMNI_DEFAULT_URL,
@@ -150,7 +172,7 @@ export class SkyloomService {
   }
   #spec(r: BatchRequest): BatchSpec {
     const image = r.mode === 'image';
-    return { ideas: r.ideas, video: { durationSec: r.durationSec, aspect: r.aspect, resolution: r.resolution }, expandWithText: r.expandWithText, ...(image ? { kind: 'image' as const, noun: 'ảnh' } : {}) };
+    return { ideas: r.ideas, video: { durationSec: r.durationSec, aspect: r.aspect, resolution: r.resolution }, expandWithText: r.expandWithText, ...(image ? { kind: 'image' as const, noun: 'ảnh', ...(r.imagesPerIdea !== undefined ? { imagesPerIdea: r.imagesPerIdea } : {}), ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}) };
   }
 
   /** Video providers whose preset cannot do this clip length would fail every item; say so up front instead. */
@@ -200,7 +222,10 @@ export class SkyloomService {
     if (this.#o.onEvent) queue.on(this.#o.onEvent);
     const ac = (this.#abort = new AbortController());
     try {
-      const { items } = await runBatch(queue, { ...this.#spec(r), system: 'Viết một mô tả cảnh quay ngắn, cụ thể, bằng một đoạn văn.' }, ac.signal);
+      // Text expansion ("Enhance Prompt") already runs through the user's cheapest text provider
+      // (openai-compat-text); the system prompt just differs by output kind. No new key is needed:
+      // the same text provider the user configured for video expansion serves image batches too.
+      const { items } = await runBatch(queue, { ...this.#spec(r), system: r.mode === 'image' ? 'Viết một mô tả ảnh chi tiết, cụ thể, bằng một đoạn văn.' : 'Viết một mô tả cảnh quay ngắn, cụ thể, bằng một đoạn văn.' }, ac.signal);
       return {
         spentMicro: budget.spent,
         cancelled: false,

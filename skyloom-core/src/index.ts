@@ -11,6 +11,8 @@ export type { PollState } from './poll.ts';
 export { RateLimiter, Semaphore } from './sync.ts';
 export { estimateBatch, imageCall, imageSize, runBatch, stillImageUrl, videoCall, CHAIN_PROBE_IMAGE } from './pipeline.ts';
 export type { BatchSpec, Estimate, ItemResult } from './pipeline.ts';
+export { draftIdeas, parseDraftIdeas, MAX_BRIEF_CHARS, MAX_DRAFT_COUNT } from './draft.ts';
+export type { DraftKind } from './draft.ts';
 export { openAiCompatText } from './providers/openaiCompat.ts';
 export type { OpenAiCompatConfig } from './providers/openaiCompat.ts';
 export { mockProvider } from './providers/mock.ts';

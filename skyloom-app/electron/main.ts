@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { SkyloomService } from '../src/service.ts';
 import type { AppInfo, BatchRequest, ProviderInput } from '../src/shared/api.ts';
 import { runToFolder } from './batchRun.ts';
-import { listHistory, runDir } from './history.ts';
+import { listHistory, readFirstFrame, runDir } from './history.ts';
 import { encryptedKeyStore, jsonConfigStore } from './stores.ts';
 import type { Cipher } from './stores.ts';
 
@@ -53,6 +53,7 @@ void app.whenReady().then(() => {
   service = new SkyloomService({
     keys: encryptedKeyStore(dir, cipher),
     config: jsonConfigStore(dir),
+    firstFrameReader: (ref) => readFirstFrame(join(app.getPath('documents'), 'Skyloom'), ref),
     onEvent: (e) => win?.webContents.send('batch:event', e),
   });
   wire();

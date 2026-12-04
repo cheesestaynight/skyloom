@@ -1,9 +1,10 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { HistoryEntry, HistoryItem } from '../src/shared/api.ts';
+import { FIRST_FRAME_FILE_RE, RUN_ID_RE } from '../src/shared/api.ts';
+import type { FirstFrameRef, HistoryEntry, HistoryItem } from '../src/shared/api.ts';
 
 /** Batch folders are named from an ISO timestamp with ':' and '.' replaced by '-', e.g. 2026-10-17T06-28-31-123Z. */
-export const RUN_ID = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
+export const RUN_ID = RUN_ID_RE;
 const MAX_MANIFEST_BYTES = 5 * 1024 * 1024;
 const text = (v: unknown, max = 2000): string | undefined => (typeof v === 'string' ? v.slice(0, max) : undefined);
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
@@ -12,6 +13,29 @@ export const runIdToDate = (id: string): string => id.replace(/T(\d{2})-(\d{2})-
 
 /** Folder of a run, only if `id` has the exact shape we create (so a renderer-supplied id can never point elsewhere). */
 export const runDir = (base: string, id: unknown): string | undefined => (typeof id === 'string' && RUN_ID.test(id) ? join(base, id) : undefined);
+
+/** A Library image used as a first frame is capped at 8 MB: Veo's documented input cap (fal's Veo I2V page); Kling states none, so 8 MB is the common cap. */
+export const MAX_FIRST_FRAME_BYTES = 8 * 1024 * 1024;
+const FIRST_FRAME_MIME: Record<string, string> = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+
+/**
+ * Read a saved Library image as a data URI for a video call. Both the run id and the file path are
+ * shape-checked, so a renderer-supplied reference can never point outside the runs folder.
+ */
+export async function readFirstFrame(base: string, ref: FirstFrameRef): Promise<{ ok: true; dataUri: string; name: string } | { ok: false; error: string }> {
+  if (!RUN_ID.test(ref.runId) || !FIRST_FRAME_FILE_RE.test(ref.file)) return { ok: false, error: 'Ảnh khung hình đầu không hợp lệ.' };
+  const ext = ref.file.split('.').pop()!;
+  const mime = FIRST_FRAME_MIME[ext]!;
+  let buf: Buffer;
+  try {
+    const size = (await stat(join(base, ref.runId, ref.file))).size;
+    if (size > MAX_FIRST_FRAME_BYTES) return { ok: false, error: 'Ảnh khung hình đầu lớn hơn 8 MB (giới hạn của Veo).' };
+    buf = await readFile(join(base, ref.runId, ref.file));
+  } catch {
+    return { ok: false, error: 'Không đọc được ảnh đã lưu.' };
+  }
+  return { ok: true, dataUri: `data:${mime};base64,${buf.toString('base64')}`, name: ref.file.split('/').pop()! };
+}
 
 /**
  * Read past runs from `<base>/<run>/batch.json`. Files are user-editable, so every field is type-checked and only known fields are

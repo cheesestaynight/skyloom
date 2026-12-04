@@ -1,5 +1,5 @@
 import type { QueueEvent } from 'skyloom-core';
-import type { AppInfo, BatchOutcome, DraftRequest, DraftResult, EnqueueResult, EstimateResult, HistoryEntry, ProviderConfig, QueueJob, SkyloomApi, SpendStatus } from './shared/api.ts';
+import type { AppInfo, ApprovePendingResult, BatchOutcome, DraftRequest, DraftResult, EnqueueResult, EstimateResult, HistoryEntry, PendingBatch, ProviderConfig, QueueJob, RecipeInfo, RejectPendingResult, RotateTokenResult, SkyloomApi, SpendStatus } from './shared/api.ts';
 
 /** The page talks to the Skyloom web server instead of Electron. The session cookie is HttpOnly, so this code never sees it. */
 export function createWebApi(): SkyloomApi {
@@ -53,6 +53,11 @@ export function createWebApi(): SkyloomApi {
     },
     enqueue: (r) => post<EnqueueResult>('/api/run', r),
     listQueue: () => get<QueueJob[]>('/api/queue'),
+    listWebhooks: () => get<RecipeInfo[]>('/api/webhooks'),
+    rotateWebhookToken: (recipeId) => post<RotateTokenResult>(`/api/webhooks/${encodeURIComponent(recipeId)}/rotate`, {}),
+    listPending: () => get<PendingBatch[]>('/api/pending'),
+    approvePending: (id) => post<ApprovePendingResult>(`/api/pending/${encodeURIComponent(id)}/approve`, {}),
+    rejectPending: (id) => post<RejectPendingResult>(`/api/pending/${encodeURIComponent(id)}/reject`, {}),
     cancelJob: (id) => post<{ ok: true } | { ok: false; error: string }>('/api/queue/cancel', { id }),
     spend: () => get<SpendStatus>('/api/spend'),
     cancel: async () => { await post('/api/cancel', {}); },

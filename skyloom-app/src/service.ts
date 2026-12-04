@@ -1,9 +1,11 @@
-import { Budget, JobQueue, NoProviderError, Registry, SpendLedger, draftIdeas, estimateBatch, memoryLedgerStore, mockProvider, MAX_BRIEF_CHARS, MAX_DRAFT_COUNT, CHAIN_PROBE_IMAGE, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falNanoBanana, falPreset, falVideo, imageCall, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateFirstFrameImage, validateReferenceImages } from 'skyloom-core';
+import { Budget, JobQueue, NoProviderError, Registry, SpendLedger, draftIdeas, estimateBatch, getRecipe, listRecipes, mapRecipeInput, memoryLedgerStore, mockProvider, MAX_BRIEF_CHARS, MAX_DRAFT_COUNT, CHAIN_PROBE_IMAGE, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falNanoBanana, falPreset, falVideo, imageCall, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateFirstFrameImage, validateReferenceImages } from 'skyloom-core';
 import type { BatchSpec, Kind, LedgerStore, QueueEvent, SpendSummary, VideoCall } from 'skyloom-core';
 import { DurableBatchQueue, memoryQueueStore, newJobId } from './batchQueue.ts';
 import type { BatchRunner, QueueStore, RunnerResult } from './batchQueue.ts';
+import { memoryPendingStore, newPendingId, PENDING_ID_RE } from './pendingStore.ts';
+import type { PendingStore } from './pendingStore.ts';
 import { FIRST_FRAME_FILE_RE, RUN_ID_RE } from './shared/api.ts';
-import type { BatchOutcome, BatchRequest, BreakdownRow, ChatDraft, DraftRequest, DraftResult, EnqueueResult, EstimateResult, FirstFrameRef, ItemOutcome, ProviderConfig, ProviderInput, QueueJob, SpendStatus } from './shared/api.ts';
+import type { ApprovePendingResult, BatchOutcome, BatchRequest, BreakdownRow, ChatDraft, CreatePendingResult, DraftRequest, DraftResult, EnqueueResult, EstimateResult, FirstFrameRef, ItemOutcome, PendingBatch, ProviderConfig, ProviderInput, QueueJob, RecipeInfo, RejectPendingResult, RotateTokenResult, SpendStatus } from './shared/api.ts';
 
 export interface KeyStore {
   get(id: string): Promise<string | undefined>;
@@ -31,6 +33,8 @@ export interface ServiceOptions {
   /** Durable queue + spend ledger stores. In-memory when absent (demo mode, tests). */
   queue?: QueueStore;
   ledger?: LedgerStore;
+  /** Durable pending (quoted, unapproved) batches. In-memory when absent (demo mode, tests). */
+  pending?: PendingStore;
   now?: () => number;
   /** Batches running at once. Default 1. */
   maxConcurrentBatches?: number;
@@ -44,6 +48,22 @@ export const FAL_IMAGE_DEFAULT_MODEL = FLUX_SCHNELL.model;
 export const FAL_NANO_BANANA_DEFAULT_MODEL = NANO_BANANA.model;
 export const OMNI_DEFAULT_URL = 'https://generativelanguage.googleapis.com';
 export const OMNI_DEFAULT_MODEL = 'gemini-omni-1.2-flash';
+
+/** One webhook token per recipe, stored in the encrypted KeyStore under this prefix. Never logged, never returned except through the authed list/rotate endpoints. */
+export const WEBHOOK_KEY_PREFIX = 'webhook-';
+/** 32 hex chars (128 bits) from the platform CSPRNG — available in Node and in the browser demo, so no node:crypto import here (the service is also bundled for the renderer). */
+export function newWebhookToken(): string {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+/** Constant-time string compare, portable to the browser demo (no node:crypto here). */
+export function safeEqualToken(a: string, b: string): boolean {
+  let diff = a.length ^ b.length;
+  const n = Math.max(a.length, b.length);
+  for (let i = 0; i < n; i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  return diff === 0;
+}
 
 /** Keys are only sent over https, except to a loopback address (local gateways, tests). */
 export function validateProvider(p: ProviderInput): string | undefined {
@@ -139,6 +159,10 @@ export class SkyloomService {
   #o: ServiceOptions;
   #ledger: SpendLedger;
   #queue: DurableBatchQueue;
+  #pendingStore: PendingStore;
+  #pending: PendingBatch[] = [];
+  /** Serialises webhook-token writes: two callers generating tokens at once used to load the same keys.json and lose one token. */
+  #tokenChain: Promise<void> = Promise.resolve();
   #started: Promise<void> | undefined;
   /** Inline-byte savers registered by run() callers (tests, desktop): the queue persists jobs, functions cannot persist with them. */
   #savers = new Map<string, (index: number, bytes: Uint8Array, mime: string) => Promise<string>>();
@@ -146,6 +170,7 @@ export class SkyloomService {
     this.#o = o;
     const now = o.now ?? Date.now;
     this.#ledger = new SpendLedger(o.ledger ?? memoryLedgerStore(), now);
+    this.#pendingStore = o.pending ?? memoryPendingStore();
     this.#queue = new DurableBatchQueue({
       store: o.queue ?? memoryQueueStore(),
       ledger: this.#ledger,
@@ -155,12 +180,13 @@ export class SkyloomService {
     });
   }
 
-  /** Load the ledger + queue, recover interrupted jobs, start the worker. Idempotent; also called lazily by every public method. A failed start is retried on the next call. */
+  /** Load the ledger + queue + pending list, recover interrupted jobs, start the worker. Idempotent; also called lazily by every public method. A failed start is retried on the next call. */
   async start(): Promise<void> {
     if (!this.#started) {
       this.#started = (async () => {
         await this.#ledger.load();
         await this.#queue.start();
+        await this.#loadPending();
       })();
       this.#started.catch(() => { this.#started = undefined; });
     }
@@ -168,6 +194,20 @@ export class SkyloomService {
   }
   #ensureStarted(): Promise<void> {
     return this.start();
+  }
+
+  /** Load persisted pending batches; a broken file starts empty rather than failing startup (same rule as the queue). */
+  async #loadPending(): Promise<void> {
+    const raw = await this.#pendingStore.load().catch(() => [] as PendingBatch[]);
+    this.#pending = (Array.isArray(raw) ? raw : []).filter((p): p is PendingBatch =>
+      !!p && typeof p === 'object' && typeof p.id === 'string' && PENDING_ID_RE.test(p.id)
+      && typeof p.recipeId === 'string' && typeof p.recipeName === 'string'
+      && !!p.request && typeof p.request === 'object' && Array.isArray((p.request as { ideas?: unknown }).ideas)
+      && !!p.estimate && typeof p.estimate === 'object' && (p.estimate as { ok?: unknown }).ok === true
+      && Number.isFinite(p.createdAt) && p.source === 'webhook');
+  }
+  async #savePending(): Promise<void> {
+    await this.#pendingStore.save(this.#pending);
   }
 
   /** The worker's runner: an injected destination (runToFolder) or an in-memory run. */
@@ -184,6 +224,101 @@ export class SkyloomService {
   async cancelJob(id: string): Promise<{ ok: true } | { ok: false; error: string }> {
     await this.#ensureStarted();
     return this.#queue.cancel(id);
+  }
+
+  /**
+   * Webhook trigger (step 6): map a recipe body to a batch, quote it, and store it
+   * as a QUOTED but UNAPPROVED pending batch. This never enqueues or runs anything:
+   * the owner approves it in the UI (approvePending), which re-quotes and re-checks
+   * the caps through the normal queue path. The quote-time cap check happens here.
+   */
+  async createPending(recipeId: string, body: unknown): Promise<CreatePendingResult> {
+    const recipe = getRecipe(recipeId);
+    if (!recipe) return { ok: false, error: 'Không tìm thấy công thức.' };
+    const mapped = mapRecipeInput(recipe, body);
+    if ('error' in mapped) return { ok: false, error: mapped.error };
+    const p = await this.#prepare(mapped.request);
+    if ('error' in p) return { ok: false, error: p.error };
+    if (!p.estimate.ok) return { ok: false, error: p.estimate.error };
+    await this.#ensureStarted();
+    const pending: PendingBatch = {
+      id: newPendingId(), recipeId: recipe.id, recipeName: recipe.name, request: p.req,
+      estimate: p.estimate, createdAt: (this.#o.now ?? Date.now)(), source: 'webhook',
+    };
+    this.#pending.push(pending);
+    await this.#savePending();
+    return { ok: true, pending };
+  }
+  async listPending(): Promise<PendingBatch[]> {
+    await this.#ensureStarted();
+    return this.#pending.map((p) => ({ ...p, request: p.request, estimate: p.estimate }));
+  }
+  /**
+   * Approve a pending batch: re-quote + re-check the caps via the SAME #prepare path
+   * as a manual enqueue (a cap that moved since the trigger refuses here, and the
+   * pending batch stays for a later retry or a reject). On success the pending entry
+   * is removed and the batch waits FIFO in the normal queue.
+   */
+  async approvePending(id: string): Promise<ApprovePendingResult> {
+    await this.#ensureStarted();
+    const p = this.#pending.find((x) => x.id === id);
+    if (!p) return { ok: false, error: 'Không tìm thấy lô chờ duyệt.', notFound: true };
+    const enq = await this.enqueue(p.request);
+    if (!enq.ok) return { ok: false, error: enq.error };
+    this.#pending = this.#pending.filter((x) => x.id !== id);
+    await this.#savePending();
+    return { ok: true, job: enq.job, position: enq.position };
+  }
+  async rejectPending(id: string): Promise<RejectPendingResult> {
+    await this.#ensureStarted();
+    if (!this.#pending.some((x) => x.id === id)) return { ok: false, error: 'Không tìm thấy lô chờ duyệt.', notFound: true };
+    this.#pending = this.#pending.filter((x) => x.id !== id);
+    await this.#savePending();
+    return { ok: true };
+  }
+
+  /** One token per recipe, auto-generated (and stored encrypted) on first use. Serialised: concurrent callers must not generate from the same stale keys snapshot. */
+  async #webhookToken(recipeId: string): Promise<string> {
+    return this.#withTokenLock(async () => {
+      const keyId = `${WEBHOOK_KEY_PREFIX}${recipeId}`;
+      const existing = await this.#o.keys.get(keyId);
+      if (existing) return existing;
+      const token = newWebhookToken();
+      await this.#o.keys.set(keyId, token);
+      return token;
+    });
+  }
+  async #withTokenLock<T>(fn: () => Promise<T>): Promise<T> {
+    let release!: () => void;
+    const next = new Promise<void>((r) => { release = r; });
+    const prev = this.#tokenChain;
+    this.#tokenChain = this.#tokenChain.then(() => next);
+    await prev;
+    try { return await fn(); } finally { release(); }
+  }
+  /** Constant-time token check for the public webhook route. No token is ever auto-generated here: the operator must have taken it from the authed list endpoint first. */
+  async verifyWebhookToken(recipeId: string, token: string): Promise<boolean> {
+    if (!getRecipe(recipeId) || !token) return false;
+    const stored = await this.#o.keys.get(`${WEBHOOK_KEY_PREFIX}${recipeId}`);
+    if (!stored) return false;
+    return safeEqualToken(token, stored);
+  }
+  /** Authed management list: every recipe with its webhook path + token, so the operator can copy URL + token into n8n. */
+  async listWebhooks(): Promise<RecipeInfo[]> {
+    return Promise.all(listRecipes().map(async (r) => ({
+      id: r.id, version: r.version, name: r.name, description: r.description, kind: r.kind,
+      webhookUrl: `/webhook/${r.id}`, token: await this.#webhookToken(r.id),
+    })));
+  }
+  /** Replace one recipe's token and return the new one (once): the old token stops working immediately. */
+  async rotateWebhookToken(recipeId: string): Promise<RotateTokenResult> {
+    if (!getRecipe(recipeId)) return { ok: false, error: 'Không tìm thấy công thức.' };
+    const token = await this.#withTokenLock(async () => {
+      const t = newWebhookToken();
+      await this.#o.keys.set(`${WEBHOOK_KEY_PREFIX}${recipeId}`, t);
+      return t;
+    });
+    return { ok: true, token };
   }
   async spend(): Promise<SpendStatus> {
     await this.#ensureStarted();

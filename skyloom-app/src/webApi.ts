@@ -1,5 +1,5 @@
 import type { QueueEvent } from 'skyloom-core';
-import type { AppInfo, BatchOutcome, EstimateResult, HistoryEntry, ProviderConfig, SkyloomApi } from './shared/api.ts';
+import type { AppInfo, BatchOutcome, EnqueueResult, EstimateResult, HistoryEntry, ProviderConfig, QueueJob, SkyloomApi, SpendStatus } from './shared/api.ts';
 
 /** The page talks to the Skyloom web server instead of Electron. The session cookie is HttpOnly, so this code never sees it. */
 export function createWebApi(): SkyloomApi {
@@ -23,16 +23,37 @@ export function createWebApi(): SkyloomApi {
     async run(r) {
       const started = await fetch('/api/run', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-requested-with': 'skyloom' }, body: JSON.stringify(r) });
       if (started.status === 401) { location.replace('/login'); return new Promise<never>(() => {}); }
-      if (!started.ok) return { error: ((await started.json()) as { error?: string }).error ?? 'Không bắt đầu được lô.' };
-      // The batch runs on the server and can outlast one request, so wait by polling.
+      const body = (await started.json()) as { job?: { id?: string }; error?: string };
+      if (!started.ok) return { error: body.error ?? 'Không bắt đầu được lô.' };
+      const jobId = body.job?.id;
+      if (!jobId) return { error: 'Không bắt đầu được lô.' };
+      // The batch runs on the server, possibly behind earlier batches — wait by polling the queue.
       for (;;) {
         await sleep(1500);
-        const cur = await get<{ state: string; outcome?: BatchOutcome; error?: string }>('/api/run/current');
-        if (cur.state === 'done' && cur.outcome) return cur.outcome;
-        if (cur.state === 'error') return { error: cur.error ?? 'Lô chạy lỗi.' };
-        if (cur.state === 'idle') return { error: 'Lô chạy không còn trên máy chủ (máy chủ có thể đã khởi động lại).' };
+        const jobs = await get<QueueJob[]>('/api/queue');
+        const job = jobs.find((j) => j.id === jobId);
+        if (!job) return { error: 'Lô chạy không còn trên máy chủ (máy chủ có thể đã khởi động lại).' };
+        if (job.status === 'failed') return { error: job.error ?? 'Lô chạy lỗi.' };
+        if (job.status === 'cancelled') return { items: [], spentMicro: job.spentMicro, cancelled: true };
+        if (job.status === 'done') {
+          // Prefer the live outcome (full item detail); fall back to the History entry.
+          const cur = await get<{ state: string; outcome?: BatchOutcome }>('/api/run/current');
+          if (cur.state === 'done' && cur.outcome && cur.outcome.outputDir === job.outputDir) return cur.outcome;
+          if (!job.outputDir) return { items: [], spentMicro: job.spentMicro, cancelled: false };
+          const hist = await get<HistoryEntry[]>('/api/history');
+          const entry = hist.find((h) => h.id === job.outputDir);
+          if (!entry) return { items: [], spentMicro: job.spentMicro, cancelled: false };
+          return {
+            items: entry.items.map((i) => ({ idea: i.idea, ok: i.ok, ...(i.provider ? { provider: i.provider } : {}), ...(i.costMicro !== undefined ? { costMicro: i.costMicro } : {}), ...(i.error ? { error: i.error } : {}), ...(i.file ? { file: i.file } : {}) })),
+            spentMicro: entry.spentMicro, cancelled: entry.cancelled, outputDir: entry.id,
+          };
+        }
       }
     },
+    enqueue: (r) => post<EnqueueResult>('/api/run', r),
+    listQueue: () => get<QueueJob[]>('/api/queue'),
+    cancelJob: (id) => post<{ ok: true } | { ok: false; error: string }>('/api/queue/cancel', { id }),
+    spend: () => get<SpendStatus>('/api/spend'),
     cancel: async () => { await post('/api/cancel', {}); },
     listHistory: () => get<HistoryEntry[]>('/api/history'),
     openHistory: async () => {},

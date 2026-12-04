@@ -27,6 +27,10 @@ export function createDemoApi(): SkyloomApi {
       }
       return out;
     },
+    enqueue: (r) => svc.enqueue(r),
+    listQueue: () => svc.listQueue(),
+    cancelJob: (id) => svc.cancelJob(id),
+    spend: () => svc.spend(),
     listHistory: async () => history,
     openHistory: async () => {},
     cancel: () => svc.cancel(),

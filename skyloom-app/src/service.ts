@@ -1,7 +1,9 @@
-import { Budget, JobQueue, NoProviderError, Registry, estimateBatch, mockProvider, CHAIN_PROBE_IMAGE, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falNanoBanana, falPreset, falVideo, imageCall, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateFirstFrameImage, validateReferenceImages } from 'skyloom-core';
-import type { BatchSpec, QueueEvent, VideoCall } from 'skyloom-core';
+import { Budget, JobQueue, NoProviderError, Registry, SpendLedger, estimateBatch, memoryLedgerStore, mockProvider, CHAIN_PROBE_IMAGE, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falNanoBanana, falPreset, falVideo, imageCall, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateFirstFrameImage, validateReferenceImages } from 'skyloom-core';
+import type { BatchSpec, LedgerStore, QueueEvent, SpendSummary, VideoCall } from 'skyloom-core';
+import { DurableBatchQueue, memoryQueueStore, newJobId } from './batchQueue.ts';
+import type { BatchRunner, QueueStore, RunnerResult } from './batchQueue.ts';
 import { FIRST_FRAME_FILE_RE, RUN_ID_RE } from './shared/api.ts';
-import type { BatchOutcome, BatchRequest, BreakdownRow, EstimateResult, FirstFrameRef, ItemOutcome, ProviderConfig, ProviderInput } from './shared/api.ts';
+import type { BatchOutcome, BatchRequest, BreakdownRow, EnqueueResult, EstimateResult, FirstFrameRef, ItemOutcome, ProviderConfig, ProviderInput, QueueJob, SpendStatus } from './shared/api.ts';
 
 export interface KeyStore {
   get(id: string): Promise<string | undefined>;
@@ -26,6 +28,14 @@ export interface ServiceOptions {
   /** Reads a saved Library image as a data URI for a first-frame reference. Absent in demo mode (no saved files). */
   firstFrameReader?: (ref: FirstFrameRef) => Promise<{ ok: true; dataUri: string } | { ok: false; error: string }>;
   onEvent?: (e: QueueEvent) => void;
+  /** Durable queue + spend ledger stores. In-memory when absent (demo mode, tests). */
+  queue?: QueueStore;
+  ledger?: LedgerStore;
+  now?: () => number;
+  /** Batches running at once. Default 1. */
+  maxConcurrentBatches?: number;
+  /** Runs one queued batch to its destination (e.g. runToFolder). Default: run it in memory. */
+  runner?: BatchRunner;
 }
 
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -114,9 +124,57 @@ export function validateBatch(r: BatchRequest): string | undefined {
 
 export class SkyloomService {
   #o: ServiceOptions;
-  #abort: AbortController | undefined;
+  #ledger: SpendLedger;
+  #queue: DurableBatchQueue;
+  #started: Promise<void> | undefined;
+  /** Inline-byte savers registered by run() callers (tests, desktop): the queue persists jobs, functions cannot persist with them. */
+  #savers = new Map<string, (index: number, bytes: Uint8Array, mime: string) => Promise<string>>();
   constructor(o: ServiceOptions) {
     this.#o = o;
+    const now = o.now ?? Date.now;
+    this.#ledger = new SpendLedger(o.ledger ?? memoryLedgerStore(), now);
+    this.#queue = new DurableBatchQueue({
+      store: o.queue ?? memoryQueueStore(),
+      ledger: this.#ledger,
+      runner: (job, signal) => this.#runJob(job, signal),
+      maxConcurrentBatches: o.maxConcurrentBatches ?? 1,
+      now,
+    });
+  }
+
+  /** Load the ledger + queue, recover interrupted jobs, start the worker. Idempotent; also called lazily by every public method. A failed start is retried on the next call. */
+  async start(): Promise<void> {
+    if (!this.#started) {
+      this.#started = (async () => {
+        await this.#ledger.load();
+        await this.#queue.start();
+      })();
+      this.#started.catch(() => { this.#started = undefined; });
+    }
+    return this.#started;
+  }
+  #ensureStarted(): Promise<void> {
+    return this.start();
+  }
+
+  /** The worker's runner: an injected destination (runToFolder) or an in-memory run. */
+  async #runJob(job: QueueJob, signal: AbortSignal): Promise<RunnerResult> {
+    if (this.#o.runner) return this.#o.runner(job, signal);
+    const out = await this.runBatch(job.request, this.#savers.get(job.id), { jobId: job.id, signal });
+    if ('error' in out) return { ok: false, error: out.error };
+    return { ok: true, spentMicro: out.spentMicro, cancelled: out.cancelled, outcome: out };
+  }
+
+  listQueue(): Promise<QueueJob[]> {
+    return this.#ensureStarted().then(() => this.#queue.jobs());
+  }
+  async cancelJob(id: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    await this.#ensureStarted();
+    return this.#queue.cancel(id);
+  }
+  async spend(): Promise<SpendStatus> {
+    await this.#ensureStarted();
+    return this.#ledger.summary();
   }
 
   listProviders(): Promise<ProviderConfig[]> {
@@ -307,44 +365,99 @@ export class SkyloomService {
     });
   }
 
-  async estimate(r: BatchRequest): Promise<EstimateResult> {
-    const bad = validateBatch(r);
-    if (bad) return { ok: false, error: bad };
-    const resolved = await this.#resolveFirstFrame(r);
-    if ('error' in resolved) return { ok: false, error: resolved.error };
-    const bad2 = await this.#durationProblem(resolved.req);
-    if (bad2) return { ok: false, error: bad2 };
-    try {
-      const registry = await this.#registry();
-      const spec = this.#spec(resolved.req);
-      const e = estimateBatch(registry, spec);
-      if (r.mode === 'image') return { ok: true, ...e };
-      return { ok: true, ...e, breakdown: await this.#breakdown(registry, spec) };
-    } catch (err) {
-      if (err instanceof NoProviderError) return { ok: false, error: 'Chưa có nhà cung cấp cho loại việc này. Hãy thêm ở tab "Nhà cung cấp" (video cần một nhà cung cấp video, ảnh cần một nhà cung cấp ảnh).' };
-      throw err;
-    }
-  }
-
-  /** `saveBytes` stores a video the provider returned inline (not as a URL) and gives back its path relative to the batch folder. */
-  async run(r: BatchRequest, saveBytes?: (index: number, bytes: Uint8Array, mime: string) => Promise<string>): Promise<BatchOutcome | { error: string }> {
+  /** Validate + quote a batch, and check the $10/day + $50/month caps at approval time (the dequeue check enforces them again when the batch actually starts). */
+  async #prepare(r: BatchRequest): Promise<{ req: BatchRequest; estimate: EstimateResult } | { error: string }> {
+    await this.#ensureStarted();
     const bad = validateBatch(r);
     if (bad) return { error: bad };
     const resolved = await this.#resolveFirstFrame(r);
     if ('error' in resolved) return { error: resolved.error };
     const bad2 = await this.#durationProblem(resolved.req);
     if (bad2) return { error: bad2 };
-    if (this.#abort) return { error: 'Đang có một lô chạy. Hãy chờ hoặc huỷ trước.' };
+    try {
+      const registry = await this.#registry();
+      const spec = this.#spec(resolved.req);
+      const e = estimateBatch(registry, spec);
+      const estimate: EstimateResult = r.mode === 'image' ? { ok: true, ...e } : { ok: true, ...e, breakdown: await this.#breakdown(registry, spec) };
+      try {
+        this.#ledger.check(e.total);
+      } catch (err) {
+        return { error: (err as Error).message };
+      }
+      return { req: resolved.req, estimate };
+    } catch (err) {
+      if (err instanceof NoProviderError) return { error: 'Chưa có nhà cung cấp cho loại việc này. Hãy thêm ở tab "Nhà cung cấp" (video cần một nhà cung cấp video, ảnh cần một nhà cung cấp ảnh).' };
+      throw err;
+    }
+  }
+
+  async estimate(r: BatchRequest): Promise<EstimateResult> {
+    const p = await this.#prepare(r);
+    return 'error' in p ? { ok: false, error: p.error } : p.estimate;
+  }
+
+  /** Enqueue a batch (validate + quote + approval-time cap check). It waits FIFO instead of failing when a batch is already running. */
+  async enqueue(r: BatchRequest, saveBytes?: (index: number, bytes: Uint8Array, mime: string) => Promise<string>): Promise<EnqueueResult> {
+    const p = await this.#prepare(r);
+    if ('error' in p) return { ok: false, error: p.error };
+    if (!p.estimate.ok) return { ok: false, error: p.estimate.error };
+    // The saver must be registered BEFORE the queue can start the job: the worker may run
+    // it on the next microtask, before run() gets a chance to register it afterwards.
+    const id = newJobId();
+    if (saveBytes) this.#savers.set(id, saveBytes);
+    try {
+      const { job, position } = await this.#queue.enqueue(p.req, p.estimate.total, id);
+      return { ok: true, job, position };
+    } catch (e) {
+      this.#savers.delete(id);
+      throw e;
+    }
+  }
+
+  /** Enqueue a batch and wait until it finishes (it may wait behind earlier batches). */
+  async run(r: BatchRequest, saveBytes?: (index: number, bytes: Uint8Array, mime: string) => Promise<string>): Promise<BatchOutcome | { error: string }> {
+    const enq = await this.enqueue(r, saveBytes);
+    if (!enq.ok) return { error: enq.error };
+    try {
+      const { job, result } = await this.#queue.waitFor(enq.job.id);
+      if (job.status === 'cancelled') return { items: [], spentMicro: job.spentMicro, cancelled: true };
+      if (!result || !result.ok) return { error: result?.error ?? job.error ?? 'Lô chạy lỗi.' };
+      if (result.outcome) return result.outcome;
+      return { items: [], spentMicro: result.spentMicro, cancelled: result.cancelled };
+    } finally {
+      this.#savers.delete(enq.job.id);
+    }
+  }
+
+  /**
+   * Run one batch right now (the queue worker's primitive; callers should use run()/enqueue()
+   * so batches wait FIFO instead of colliding). `saveBytes` stores a video the provider returned
+   * inline (not as a URL) and gives back its path relative to the batch folder. When `jobId` is
+   * given, each finished item's cost is settled into the spend ledger as it completes.
+   */
+  async runBatch(r: BatchRequest, saveBytes?: (index: number, bytes: Uint8Array, mime: string) => Promise<string>, opts?: { jobId?: string; signal?: AbortSignal }): Promise<BatchOutcome | { error: string }> {
+    const bad = validateBatch(r);
+    if (bad) return { error: bad };
+    const resolved = await this.#resolveFirstFrame(r);
+    if ('error' in resolved) return { error: resolved.error };
+    const bad2 = await this.#durationProblem(resolved.req);
+    if (bad2) return { error: bad2 };
     const registry = await this.#registry();
     const budget = new Budget(usd(r.budgetUsd));
     const queue = new JobQueue({ registry, budget, strategy: r.strategy, concurrency: 3, retry: { baseMs: this.#o.retryBaseMs ?? 1000 } });
     if (this.#o.onEvent) queue.on(this.#o.onEvent);
-    const ac = (this.#abort = new AbortController());
+    if (opts?.jobId) {
+      const jobId = opts.jobId;
+      queue.on((e) => {
+        if (e.type === 'done') this.#ledger.commit(jobId, e.cost, Date.now(), e.provider);
+      });
+    }
+    const signal = opts?.signal ?? new AbortController().signal;
     try {
       // Text expansion ("Enhance Prompt") already runs through the user's cheapest text provider
       // (openai-compat-text); the system prompt just differs by output kind. No new key is needed:
       // the same text provider the user configured for video expansion serves image batches too.
-      const { items } = await runBatch(queue, { ...this.#spec(resolved.req), system: r.mode === 'image' ? 'Viết một mô tả ảnh chi tiết, cụ thể, bằng một đoạn văn.' : 'Viết một mô tả cảnh quay ngắn, cụ thể, bằng một đoạn văn.' }, ac.signal);
+      const { items } = await runBatch(queue, { ...this.#spec(resolved.req), system: r.mode === 'image' ? 'Viết một mô tả ảnh chi tiết, cụ thể, bằng một đoạn văn.' : 'Viết một mô tả cảnh quay ngắn, cụ thể, bằng một đoạn văn.' }, signal);
       return {
         spentMicro: budget.spent,
         cancelled: false,
@@ -360,13 +473,13 @@ export class SkyloomService {
         })),
       };
     } catch (err) {
-      if (ac.signal.aborted) return { items: [], spentMicro: budget.spent, cancelled: true };
+      if (signal.aborted) return { items: [], spentMicro: budget.spent, cancelled: true };
       return { error: (err as Error).message };
-    } finally {
-      this.#abort = undefined;
     }
   }
+  /** Cancel every batch currently running (queued batches keep waiting). */
   async cancel(): Promise<void> {
-    this.#abort?.abort(new Error('cancelled'));
+    await this.#ensureStarted();
+    await this.#queue.cancelAllRunning();
   }
 }

@@ -136,7 +136,7 @@ export interface RecipeInfo {
   token: string;
 }
 
-/** A quoted but UNAPPROVED batch (step 6): created by a webhook trigger, it waits here until the owner approves it in the UI. It is never enqueued or run by the trigger. */
+/** A quoted but UNAPPROVED batch (step 6): created by a webhook trigger or a schedule, it waits here until the owner approves it in the UI. It is never enqueued or run by the trigger. */
 export interface PendingBatch {
   id: string;
   recipeId: string;
@@ -144,12 +144,67 @@ export interface PendingBatch {
   request: BatchRequest;
   estimate: EstimateResult;
   createdAt: number;
-  source: 'webhook';
+  /** 'webhook' = step-6 trigger; 'schedule' = step-7 routine. */
+  source: 'webhook' | 'schedule';
 }
 export type CreatePendingResult = { ok: true; pending: PendingBatch } | { ok: false; error: string };
 export type ApprovePendingResult = { ok: true; job: QueueJob; position: number } | { ok: false; error: string; notFound?: boolean };
 export type RejectPendingResult = { ok: true } | { ok: false; error: string; notFound?: boolean };
 export type RotateTokenResult = { ok: true; token: string } | { ok: false; error: string };
+
+/**
+ * A scheduled routine (step 7): a step-6 recipe + its input body, fired by a
+ * 5-field cron expression (UTC). Firing runs the recipe through the same
+ * quote + cap path as a webhook trigger and creates a QUOTED pending batch —
+ * never auto-runs, unless the owner explicitly turned `autoRun` on for THIS
+ * routine, in which case the batch enqueues through the normal durable queue
+ * (caps re-checked at enqueue and again at dequeue). `nextRunAt` is the next
+ * firing minute (UTC ms) or null when the cron can never occur (e.g. 31/2);
+ * `lastRunMinute` is the epoch minute of the last fire — the no-double-fire
+ * guard (a routine fires at most once per due minute, across ticks and restarts).
+ */
+export interface Schedule {
+  id: string;
+  name: string;
+  recipeId: string;
+  recipeName: string;
+  /** The recipe's input body (same shape a webhook POST would carry). */
+  body: Record<string, unknown>;
+  /** 5-field cron, UTC (phút giờ ngày tháng thứ). */
+  cron: string;
+  enabled: boolean;
+  /** OFF by default; only an explicit per-routine opt-in turns it on. */
+  autoRun: boolean;
+  createdAt: number;
+  nextRunAt: number | null;
+  lastRunAt?: number;
+  lastRunMinute?: number;
+  lastResult?: 'pending' | 'queued' | 'failed';
+  lastError?: string;
+  lastPendingId?: string;
+  lastJobId?: string;
+}
+export interface ScheduleInput {
+  name: string;
+  recipeId: string;
+  body: Record<string, unknown>;
+  cron: string;
+  enabled?: boolean;
+  /** Must be passed explicitly as true to enable; absent/false = off. */
+  autoRun?: boolean;
+}
+export interface ScheduleUpdate {
+  name?: string;
+  recipeId?: string;
+  body?: Record<string, unknown>;
+  cron?: string;
+  enabled?: boolean;
+  autoRun?: boolean;
+}
+export type CreateScheduleResult = { ok: true; schedule: Schedule } | { ok: false; error: string };
+export type UpdateScheduleResult = { ok: true; schedule: Schedule } | { ok: false; error: string; notFound?: boolean };
+export type DeleteScheduleResult = { ok: true } | { ok: false; error: string; notFound?: boolean };
+export type RunScheduleResult = { ok: true; schedule: Schedule } | { ok: false; error: string; notFound?: boolean };
 
 /** The only surface the renderer can use. Everything else (keys, network, disk) stays in the main process. */
 export interface SkyloomApi {
@@ -176,6 +231,16 @@ export interface SkyloomApi {
   approvePending(id: string): Promise<ApprovePendingResult>;
   /** Drop a pending batch without running it. */
   rejectPending(id: string): Promise<RejectPendingResult>;
+  /** Scheduled routines (step 7): recipe + input body + 5-field cron (UTC). */
+  listSchedules(): Promise<Schedule[]>;
+  /** Create a routine. `autoRun` defaults to off and only turns on when passed as true. */
+  createSchedule(input: ScheduleInput): Promise<CreateScheduleResult>;
+  /** Change a routine (name/recipe/body/cron/enabled/autoRun). Changing the cron or body re-computes the next run. */
+  updateSchedule(id: string, update: ScheduleUpdate): Promise<UpdateScheduleResult>;
+  /** Delete a routine. Pending batches it already created are untouched. */
+  deleteSchedule(id: string): Promise<DeleteScheduleResult>;
+  /** Fire a routine right now (testing): same quote/cap path as a due tick, bypassing the due time. */
+  runScheduleNow(id: string): Promise<RunScheduleResult>;
   /** Cancel one queued or running batch. */
   cancelJob(id: string): Promise<{ ok: true } | { ok: false; error: string }>;
   /** Spend so far against the $10/day + $50/month caps. */

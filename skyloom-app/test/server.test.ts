@@ -59,6 +59,11 @@ describe('auth gate', () => {
     expect((await post('/api/webhooks/idea-to-video/rotate', {})).status).toBe(401);
     expect((await post('/api/pending/p-2026-01-01T00-00-00-000Z-0000/approve', {})).status).toBe(401);
     expect((await post('/api/pending/p-2026-01-01T00-00-00-000Z-0000/reject', {})).status).toBe(401);
+    expect((await post('/api/schedules', { name: 'x', recipeId: 'idea-to-video', body: { ideas: ['a'] }, cron: '0 9 * * 1' })).status).toBe(401);
+    expect((await post('/api/schedules/s-2026-01-01T00-00-00-000Z-0000/update', { enabled: false })).status).toBe(401);
+    expect((await post('/api/schedules/s-2026-01-01T00-00-00-000Z-0000/delete', {})).status).toBe(401);
+    expect((await post('/api/schedules/s-2026-01-01T00-00-00-000Z-0000/run-now', {})).status).toBe(401);
+    expect((await get('/api/schedules')).status).toBe(401);
     expect((await fetch(base + '/webhook/idea-to-video', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(401); // public path, but still needs its token
     expect((await post('/api/queue/cancel', { id: 'q-2026-01-01T00-00-00-000Z-0000' })).status).toBe(401);
   });
@@ -373,5 +378,74 @@ describe('webhooks + pending (step 6)', () => {
     const noHeader = await fetch(base + `/api/pending/${id}/approve`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: '{}' });
     expect(noHeader.status).toBe(403);
     expect((await get('/api/pending')).status).toBe(401);
+    // Schedules: same CSRF rule, unknown ids 404.
+    const sid = 's-2026-01-01T00-00-00-000Z-0000';
+    expect((await post(`/api/schedules/${sid}/update`, { enabled: false }, { cookie })).status).toBe(404);
+    expect((await post(`/api/schedules/${sid}/delete`, {}, { cookie })).status).toBe(404);
+    expect((await post(`/api/schedules/${sid}/run-now`, {}, { cookie })).status).toBe(404);
+    const noHeaderSched = await fetch(base + `/api/schedules/${sid}/run-now`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: '{}' });
+    expect(noHeaderSched.status).toBe(403);
+  });
+});
+
+describe('schedules (step 7)', () => {
+  const body = { name: 'Clip sáng thứ 2', recipeId: 'idea-to-video', body: { ideas: ['a'] }, cron: '0 9 * * 1' };
+  const list = async (cookie: string) => (await (await get('/api/schedules', cookie)).json()) as Array<{ id: string }>;
+
+  it('creates, lists, updates, runs now and deletes a routine end-to-end in demo mode', async () => {
+    await start();
+    const cookie = await login();
+    expect(await list(cookie)).toEqual([]);
+    const created = await post('/api/schedules', body, { cookie });
+    expect(created.status).toBe(201);
+    const c = await created.json() as { ok: boolean; schedule: { id: string; autoRun: boolean; nextRunAt: number } };
+    expect(c).toMatchObject({ ok: true, schedule: { autoRun: false } });
+    expect(c.schedule.id).toMatch(/^s-/);
+    expect(typeof c.schedule.nextRunAt).toBe('number');
+    expect((await list(cookie)).map((s) => s.id)).toEqual([c.schedule.id]);
+    // run-now fires immediately: a quoted pending batch appears, nothing is queued.
+    const ran = await post(`/api/schedules/${c.schedule.id}/run-now`, {}, { cookie });
+    expect(ran.status).toBe(200);
+    const r = await ran.json() as { ok: boolean; schedule: { lastResult: string; lastPendingId: string } };
+    expect(r).toMatchObject({ ok: true, schedule: { lastResult: 'pending' } });
+    expect(r.schedule.lastPendingId).toMatch(/^p-/);
+    expect((await (await get('/api/pending', cookie)).json() as Array<{ source: string }>).map((p) => p.source)).toEqual(['schedule']);
+    expect(await (await get('/api/queue', cookie)).json()).toEqual([]);
+    // Enable auto-run, then run-now enqueues instead of pending.
+    const upd = await post(`/api/schedules/${c.schedule.id}/update`, { autoRun: true }, { cookie });
+    expect(upd.status).toBe(200);
+    expect((await upd.json() as { schedule: { autoRun: boolean } }).schedule.autoRun).toBe(true);
+    const ran2 = await post(`/api/schedules/${c.schedule.id}/run-now`, {}, { cookie });
+    expect(ran2.status).toBe(200);
+    expect((await ran2.json() as { schedule: { lastResult: string } }).schedule.lastResult).toBe('queued');
+    let jobs: Array<{ status: string }> = [];
+    for (let i = 0; i < 100; i++) { jobs = await (await get('/api/queue', cookie)).json(); if (jobs[0]?.status === 'done') break; await new Promise((r2) => setTimeout(r2, 50)); }
+    expect(jobs[0]?.status).toBe('done');
+    // Disable, then delete.
+    expect((await post(`/api/schedules/${c.schedule.id}/update`, { enabled: false }, { cookie })).status).toBe(200);
+    expect((await post(`/api/schedules/${c.schedule.id}/delete`, {}, { cookie })).status).toBe(200);
+    expect(await list(cookie)).toEqual([]);
+  });
+
+  it('validates cron, recipe id and body with 400', async () => {
+    await start();
+    const cookie = await login();
+    const bad = async (b: unknown) => {
+      const r = await post('/api/schedules', b, { cookie });
+      expect(r.status).toBe(400);
+      expect((await r.json() as { error: string }).error).toBeTruthy();
+    };
+    await bad({ ...body, cron: '0 9 * *' });
+    await bad({ ...body, cron: '0 25 * * *' });
+    await bad({ ...body, recipeId: 'no-such-recipe' });
+    await bad({ ...body, body: { ideas: [] } });
+    await bad({ ...body, body: { ideas: ['a'], typo: 1 } });
+    await bad({ ...body, name: ' ' });
+    await bad({ ...body, recipeId: 'blog-post-5-clips', body: { ideas: ['a', 'b'] } });
+    expect(await list(cookie)).toEqual([]);
+    // An invalid update is also 400, and the routine is unchanged.
+    const created = await (await post('/api/schedules', body, { cookie })).json() as { schedule: { id: string } };
+    expect((await post(`/api/schedules/${created.schedule.id}/update`, { cron: 'x' }, { cookie })).status).toBe(400);
+    expect((await list(cookie))).toHaveLength(1);
   });
 });

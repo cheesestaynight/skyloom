@@ -2,9 +2,9 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { encryptedKeyStore, jsonConfigStore, jsonPendingStore } from '../electron/stores.ts';
+import { encryptedKeyStore, jsonConfigStore, jsonPendingStore, jsonScheduleStore } from '../electron/stores.ts';
 import type { Cipher } from '../electron/stores.ts';
-import type { PendingBatch } from '../src/shared/api.ts';
+import type { PendingBatch, Schedule } from '../src/shared/api.ts';
 
 let dir: string;
 afterEach(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
@@ -63,9 +63,32 @@ describe('jsonPendingStore', () => {
     };
     await s.save([p]);
     expect(await s.load()).toEqual([p]);
+    // A schedule-created pending (source 'schedule', step 7) must survive a reload too — the store filter used to accept only 'webhook'.
+    await s.save([{ ...p, id: 'p-2026-12-04T00-00-01-000Z-0001', source: 'schedule' }]);
+    expect(await s.load()).toHaveLength(1);
     await writeFile(join(dir, 'pending.json'), '{not json');
     expect(await s.load()).toEqual([]);
     await writeFile(join(dir, 'pending.json'), JSON.stringify([{ ...p, id: 'bogus' }]));
     expect(await s.load()).toEqual([]); // a malformed entry is dropped, not loaded
+  });
+});
+
+describe('jsonScheduleStore', () => {
+  it('round-trips and tolerates a missing or corrupt file', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'sky-'));
+    const s = jsonScheduleStore(dir);
+    expect(await s.load()).toEqual([]);
+    const sched: Schedule = {
+      id: 's-2026-12-04T00-00-00-000Z-0000', name: 'Clip sáng thứ 2', recipeId: 'idea-to-video', recipeName: 'Ý tưởng → Video',
+      body: { ideas: ['a'] }, cron: '0 9 * * 1', enabled: true, autoRun: false, createdAt: 1, nextRunAt: 2, lastRunAt: 1, lastRunMinute: 0, lastResult: 'pending', lastPendingId: 'p-2026-12-04T00-00-00-000Z-0000',
+    };
+    await s.save([sched]);
+    expect(await s.load()).toEqual([sched]);
+    await writeFile(join(dir, 'schedules.json'), '{not json');
+    expect(await s.load()).toEqual([]);
+    await writeFile(join(dir, 'schedules.json'), JSON.stringify([{ ...sched, id: 'bogus' }, sched]));
+    expect(await s.load()).toEqual([sched]); // a malformed entry is dropped, the good one stays
+    await writeFile(join(dir, 'schedules.json'), JSON.stringify([{ ...sched, cron: '' }]));
+    expect(await s.load()).toEqual([]);
   });
 });

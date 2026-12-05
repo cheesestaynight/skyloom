@@ -1,5 +1,5 @@
 import type { QueueEvent } from 'skyloom-core';
-import type { AppInfo, ApprovePendingResult, BatchOutcome, DraftRequest, DraftResult, EnqueueResult, EstimateResult, HistoryEntry, PendingBatch, ProviderConfig, QueueJob, RecipeInfo, RejectPendingResult, RotateTokenResult, SkyloomApi, SpendStatus } from './shared/api.ts';
+import type { AppInfo, ApprovePendingResult, BatchOutcome, CreateScheduleResult, DeleteScheduleResult, DraftRequest, DraftResult, EnqueueResult, EstimateResult, HistoryEntry, PendingBatch, ProviderConfig, QueueJob, RecipeInfo, RejectPendingResult, RotateTokenResult, RunScheduleResult, Schedule, ScheduleInput, ScheduleUpdate, SkyloomApi, SpendStatus, UpdateScheduleResult } from './shared/api.ts';
 
 /** The page talks to the Skyloom web server instead of Electron. The session cookie is HttpOnly, so this code never sees it. */
 export function createWebApi(): SkyloomApi {
@@ -58,6 +58,11 @@ export function createWebApi(): SkyloomApi {
     listPending: () => get<PendingBatch[]>('/api/pending'),
     approvePending: (id) => post<ApprovePendingResult>(`/api/pending/${encodeURIComponent(id)}/approve`, {}),
     rejectPending: (id) => post<RejectPendingResult>(`/api/pending/${encodeURIComponent(id)}/reject`, {}),
+    listSchedules: () => get<Schedule[]>('/api/schedules'),
+    createSchedule: (input: ScheduleInput) => post<CreateScheduleResult>('/api/schedules', input),
+    updateSchedule: (id: string, update: ScheduleUpdate) => post<UpdateScheduleResult>(`/api/schedules/${encodeURIComponent(id)}/update`, update),
+    deleteSchedule: (id: string) => post<DeleteScheduleResult>(`/api/schedules/${encodeURIComponent(id)}/delete`, {}),
+    runScheduleNow: (id: string) => post<RunScheduleResult>(`/api/schedules/${encodeURIComponent(id)}/run-now`, {}),
     cancelJob: (id) => post<{ ok: true } | { ok: false; error: string }>('/api/queue/cancel', { id }),
     spend: () => get<SpendStatus>('/api/spend'),
     cancel: async () => { await post('/api/cancel', {}); },

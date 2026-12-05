@@ -1,7 +1,7 @@
 import type { QueueEvent } from 'skyloom-core';
 import type { ConfigStore, KeyStore } from './service.ts';
 import { SkyloomService } from './service.ts';
-import type { HistoryEntry, ProviderConfig, SkyloomApi } from './shared/api.ts';
+import type { HistoryEntry, ProviderConfig, Schedule, ScheduleInput, ScheduleUpdate, SkyloomApi } from './shared/api.ts';
 
 /** In-browser stand-in used when there is no Electron bridge: memory-only, mock providers, no network. */
 export function createDemoApi(): SkyloomApi {
@@ -35,6 +35,11 @@ export function createDemoApi(): SkyloomApi {
     listPending: () => svc.listPending(),
     approvePending: (id) => svc.approvePending(id),
     rejectPending: (id) => svc.rejectPending(id),
+    listSchedules: () => svc.listSchedules(),
+    createSchedule: (input: ScheduleInput) => svc.createSchedule(input),
+    updateSchedule: (id: string, update: ScheduleUpdate) => svc.updateSchedule(id, update),
+    deleteSchedule: (id: string) => svc.deleteSchedule(id),
+    runScheduleNow: (id: string) => svc.runScheduleNow(id),
     cancelJob: (id) => svc.cancelJob(id),
     spend: () => svc.spend(),
     listHistory: async () => history,

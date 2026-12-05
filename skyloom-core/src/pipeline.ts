@@ -1,7 +1,7 @@
-import { formatUsd } from './types.ts';
+import { formatUsd, NoProviderError } from './types.ts';
 import type { Aspect, Call, MicroUsd, VideoCall } from './types.ts';
 import type { JobQueue, JobResult } from './queue.ts';
-import type { Registry } from './registry.ts';
+import type { Registry, Strategy } from './registry.ts';
 
 export interface BatchSpec {
   /** One idea per line from the user's list. */
@@ -43,20 +43,30 @@ const mediaCall = (spec: BatchSpec, prompt: string): Call =>
 /** Images per idea, clamped to the 1–10 the UI offers (video and chain batches always make one clip). */
 const countPerIdea = (spec: BatchSpec): number => spec.kind === 'image' ? Math.min(10, Math.max(1, Math.floor(spec.imagesPerIdea ?? 1) || 1)) : 1;
 
-/** Price the batch with the cheapest registered providers, before a single request is sent. */
-export function estimateBatch(registry: Registry, spec: BatchSpec): Estimate {
+/** Cost of expanding one idea with the strategy's text provider. No text provider registered (or none that can price the call) means "no expansion", cost 0 — never a failed batch. Only NoProviderError is swallowed: a provider that exists but fails at run time surfaces as JobFailedError in runBatch instead. */
+const textCost = (registry: Registry, probe: string, strategy: Strategy): MicroUsd => {
+  try {
+    return registry.pick({ kind: 'text', prompt: probe }, strategy).cost;
+  } catch (e) {
+    if (e instanceof NoProviderError) return 0;
+    throw e;
+  }
+};
+
+/** Price the batch with the providers the chosen strategy picks, before a single request is sent. The run routes with the same strategy, so the quote names the provider the run will use first: 'priority' quotes the first registered provider that can serve each leg, 'cheapest' the cheapest one. A missing text provider means "no expansion" (cost 0), not a failed batch — the deployment has no text provider and the UI defaults expansion on. A missing MEDIA provider still throws NoProviderError, so the caller can say so up front. */
+export function estimateBatch(registry: Registry, spec: BatchSpec, strategy: Strategy = 'cheapest'): Estimate {
   const probe = spec.ideas[0] ?? '';
-  const t = spec.expandWithText ? registry.cheapest({ kind: 'text', prompt: probe }).cost : 0;
+  const t = spec.expandWithText ? textCost(registry, probe, strategy) : 0;
   if (spec.kind === 'chain') {
     // One still + one clip per idea, priced as one unit: the quote is the combined total, and the budget cap is checked against it.
-    const image = registry.cheapest(imageCall(spec, probe)).cost;
-    const video = registry.cheapest(videoCall(spec, probe, CHAIN_PROBE_IMAGE)).cost;
+    const image = registry.pick(imageCall(spec, probe), strategy).cost;
+    const video = registry.pick(videoCall(spec, probe, CHAIN_PROBE_IMAGE), strategy).cost;
     const perItem = image + video + t;
     const total = perItem * spec.ideas.length;
     const noun = spec.noun ?? 'cặp ảnh+video';
     return { perItem, total, text: `${spec.ideas.length} ${noun} × ${formatUsd(perItem)} ≈ ${formatUsd(total)}` };
   }
-  const v = registry.cheapest(mediaCall(spec, probe)).cost;
+  const v = registry.pick(mediaCall(spec, probe), strategy).cost;
   const n = countPerIdea(spec);
   const perItem = v * n + t; // text expansion runs once per idea, not once per image
   const total = perItem * spec.ideas.length;
@@ -90,9 +100,16 @@ export async function runBatch(queue: JobQueue, spec: BatchSpec, signal?: AbortS
       try {
         let prompt = idea;
         if (spec.expandWithText) {
-          const t = await queue.run(`text-${i}`, { kind: 'text', prompt: idea, ...(spec.system ? { system: spec.system } : {}), maxTokens: 300 }, signal);
-          spent += t.cost;
-          prompt = t.output.text ?? idea;
+          try {
+            const t = await queue.run(`text-${i}`, { kind: 'text', prompt: idea, ...(spec.system ? { system: spec.system } : {}), maxTokens: 300 }, signal);
+            spent += t.cost;
+            prompt = t.output.text ?? idea;
+          } catch (e) {
+            // No text provider configured means "no expansion": run with the original idea.
+            // Only the absence of a provider is swallowed — a real provider failure
+            // (JobFailedError) rethrows and fails the item, as before.
+            if (!(e instanceof NoProviderError)) throw e;
+          }
         }
         if (spec.kind === 'chain') {
           // An idea fails as a unit when its still fails: the video leg cannot run without a first frame,

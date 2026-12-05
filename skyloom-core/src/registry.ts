@@ -35,11 +35,15 @@ export class Registry {
       .sort((a, b) => a.c - b.c || a.i - b.i)
       .map((x) => x.p);
   }
-  /** Cheapest estimate across providers, used to price a batch before running it. */
-  cheapest(call: Call): { provider: Provider; cost: MicroUsd } {
-    const [provider] = this.route(call, 'cheapest');
+  /** First provider for `call` under `strategy`, priced: the first registered provider that can serve it ('priority'), or the cheapest one that can ('cheapest'). Throws when none can serve it. The run routes with the same strategy, so quoting through here is what makes the quote name the provider the run will actually use first. */
+  pick(call: Call, strategy: Strategy = 'priority'): { provider: Provider; cost: MicroUsd } {
+    const [provider] = this.route(call, strategy);
     if (!provider) throw new NoProviderError(`No provider registered for ${call.kind}.`);
     return { provider, cost: provider.estimate(call) };
+  }
+  /** Cheapest estimate across providers, used to price a batch before running it. */
+  cheapest(call: Call): { provider: Provider; cost: MicroUsd } {
+    return this.pick(call, 'cheapest');
   }
   kindsCovered(): Kind[] {
     return [...new Set(this.#providers.flatMap((p) => [...p.kinds]))];

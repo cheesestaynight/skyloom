@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { encryptedKeyStore, jsonConfigStore, jsonPendingStore, jsonScheduleStore } from '../electron/stores.ts';
+import { encryptedKeyStore, jsonConfigStore, jsonLibraryStore, jsonPendingStore, jsonScheduleStore } from '../electron/stores.ts';
 import type { Cipher } from '../electron/stores.ts';
 import type { PendingBatch, Schedule } from '../src/shared/api.ts';
 
@@ -90,5 +90,20 @@ describe('jsonScheduleStore', () => {
     expect(await s.load()).toEqual([sched]); // a malformed entry is dropped, the good one stays
     await writeFile(join(dir, 'schedules.json'), JSON.stringify([{ ...sched, cron: '' }]));
     expect(await s.load()).toEqual([]);
+  });
+});
+
+describe('jsonLibraryStore', () => {
+  const KEY = '2026-12-04T10-00-00-000Z/videos/001.mp4';
+  it('round-trips annotations and tolerates a missing or corrupt file', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'sky-'));
+    const s = jsonLibraryStore(dir);
+    expect(await s.load()).toEqual({});
+    await s.save({ [KEY]: { tags: ['ad'], folder: 'Quảng cáo', shareToken: 'c'.repeat(32) } });
+    expect(await s.load()).toEqual({ [KEY]: { tags: ['ad'], folder: 'Quảng cáo', shareToken: 'c'.repeat(32) } });
+    await writeFile(join(dir, 'library.json'), '{not json');
+    expect(await s.load()).toEqual({});
+    await writeFile(join(dir, 'library.json'), JSON.stringify({ [KEY]: { tags: ['ad'] }, 'bad-key': { tags: ['x'] } }));
+    expect(await s.load()).toEqual({ [KEY]: { tags: ['ad'] } }); // a malformed entry is dropped, the good one stays
   });
 });

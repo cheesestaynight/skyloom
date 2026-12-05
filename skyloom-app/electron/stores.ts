@@ -9,6 +9,8 @@ import type { PendingStore } from '../src/pendingStore.ts';
 import { PENDING_ID_RE } from '../src/pendingStore.ts';
 import type { ScheduleStore } from '../src/scheduleStore.ts';
 import { isSchedule } from '../src/scheduleStore.ts';
+import type { LibraryStore } from '../src/libraryStore.ts';
+import { cleanAnnotations } from '../src/libraryStore.ts';
 import type { PendingBatch, ProviderConfig, QueueJob, Schedule } from '../src/shared/api.ts';
 
 /** Minimal slice of Electron's safeStorage so the stores can be tested without Electron. */
@@ -74,7 +76,8 @@ export const jsonPendingStore = (dataDir: string): PendingStore => {
         && Array.isArray(((p as PendingBatch).request as { ideas?: unknown }).ideas)
         && !!(p as PendingBatch).estimate && typeof (p as PendingBatch).estimate === 'object'
         && ((p as PendingBatch).estimate as { ok?: unknown }).ok === true
-        && Number.isFinite((p as PendingBatch).createdAt) && ((p as PendingBatch).source === 'webhook' || (p as PendingBatch).source === 'schedule'));
+        && Number.isFinite((p as PendingBatch).createdAt) && ((p as PendingBatch).source === 'webhook' || (p as PendingBatch).source === 'schedule')
+        && ((p as PendingBatch).scheduleId === undefined || typeof (p as PendingBatch).scheduleId === 'string'));
     },
     save: (items) => writeJson(file, items),
   };
@@ -94,6 +97,19 @@ export const jsonScheduleStore = (dataDir: string): ScheduleStore => {
       return raw.filter(isSchedule);
     },
     save: (items: Schedule[]) => writeJson(file, items),
+  };
+};
+
+/**
+ * Library annotations (step 8): `<dataDir>/library.json`, keyed by `<runId>/<file>`.
+ * Only well-formed entries are kept; a broken file starts empty rather than failing startup. Same
+ * write-then-rename as the other stores.
+ */
+export const jsonLibraryStore = (dataDir: string): LibraryStore => {
+  const file = join(dataDir, 'library.json');
+  return {
+    load: async () => cleanAnnotations(await readJson<unknown>(file, {})),
+    save: (items) => writeJson(file, items),
   };
 };
 

@@ -31,6 +31,8 @@ export interface ProviderInput extends ProviderConfig { apiKey: string }
 export const RUN_ID_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
 /** A saved image file inside a run folder, e.g. `images/001.png` — the only shape a first-frame reference may point at. */
 export const FIRST_FRAME_FILE_RE = /^(videos|images)\/\d{3}\.(?:jpg|png|webp)$/;
+/** Any saved Library asset file inside a run folder, e.g. `videos/001.mp4` or `images/001.png` — the only shape a Library reference may point at. Same extension list the web server's /media route serves. */
+export const ASSET_FILE_RE = /^(videos|images)\/\d{3}\.(?:mp4|webm|mov|jpg|png|webp)$/;
 
 /** A saved Library image used as a first frame: the run it was saved in and its path inside that run's folder. The main process / server resolves it to a data URI at run time, so no image bytes cross the request. */
 export interface FirstFrameRef { runId: string; file: string; }
@@ -100,9 +102,34 @@ export interface ItemOutcome { idea: string; ok: boolean; error?: string; provid
   file?: string; downloadError?: string }
 export interface BatchOutcome { items: ItemOutcome[]; spentMicro: number; cancelled: boolean; outputDir?: string }
 
-export interface HistoryItem { idea: string; ok: boolean; provider?: string; costMicro?: number; file?: string; error?: string }
+export interface HistoryItem {
+  idea: string; ok: boolean; provider?: string; costMicro?: number; file?: string; error?: string;
+  /** The full prompt the provider ran (step 8): recorded per item in batch.json, so the Library — and the MindFerry sync reading /api/history — can show what actually ran, not just the short idea. Absent on batches saved before step 8. */
+  prompt?: string;
+  /** Image or video, derived from the saved file's folder. Absent when there is no file. */
+  kind?: 'image' | 'video';
+}
 /** A past batch, read back from its batch.json. `id` is the folder name. */
-export interface HistoryEntry { id: string; createdAt: string; count: number; okCount: number; spentMicro: number; cancelled: boolean; items: HistoryItem[] }
+export interface HistoryEntry {
+  id: string; createdAt: string; count: number; okCount: number; spentMicro: number; cancelled: boolean; items: HistoryItem[];
+  /** Where the batch came from (step 8): 'manual', `recipe:<id>` (webhook trigger, approved in the UI) or `schedule:<id>` (routine, auto-run or approved). Absent on batches saved before step 8. */
+  source?: string;
+}
+
+/** One saved Library asset (step 8): a History item with a file, enriched with its tags/folder and a share link when one exists. */
+export interface LibraryAsset {
+  runId: string; file: string; kind: 'image' | 'video';
+  idea: string; prompt?: string; provider?: string; costMicro?: number; source?: string; createdAt: string;
+  tags: string[]; folder?: string;
+  /** Path of the public share link (`/share/…?t=…`), when a share token exists for this asset. The web UI prefixes the page origin; desktop/demo never show it. */
+  shareUrl?: string;
+}
+/** Search/filter for the Library: text matches idea, prompt and tags (case-insensitive substring); the rest match exactly. All fields optional; an empty query returns everything. */
+export interface LibraryQuery { text?: string; folder?: string; tag?: string; kind?: 'image' | 'video'; provider?: string; source?: string }
+/** Editable Library fields for one asset: `tags` replaces the whole tag list; `folder: null` clears the folder. */
+export interface LibraryAssetPatch { tags?: string[]; folder?: string | null }
+export type UpdateLibraryAssetResult = { ok: true; asset: LibraryAsset } | { ok: false; error: string; notFound?: boolean };
+export type ShareLibraryAssetResult = { ok: true; shareUrl: string } | { ok: false; error: string; notFound?: boolean };
 
 export interface AppInfo { mode: 'desktop' | 'demo' | 'web'; secureKeys: boolean; note?: string }
 
@@ -120,6 +147,8 @@ export interface QueueJob {
   finishedAt?: number;
   /** Run folder id in History, once the batch ran. */
   outputDir?: string;
+  /** Where the batch came from (step 8), recorded into batch.json as the run's source: 'manual', `recipe:<id>` or `schedule:<id>`. */
+  source?: string;
 }
 export type SpendStatus = SpendSummary;
 export type EnqueueResult = { ok: true; job: QueueJob; position: number } | { ok: false; error: string };
@@ -146,6 +175,8 @@ export interface PendingBatch {
   createdAt: number;
   /** 'webhook' = step-6 trigger; 'schedule' = step-7 routine. */
   source: 'webhook' | 'schedule';
+  /** Only when created by a routine: the schedule it came from, so approving it records `schedule:<id>` as the run's source (step 8). */
+  scheduleId?: string;
 }
 export type CreatePendingResult = { ok: true; pending: PendingBatch } | { ok: false; error: string };
 export type ApprovePendingResult = { ok: true; job: QueueJob; position: number } | { ok: false; error: string; notFound?: boolean };
@@ -248,6 +279,12 @@ export interface SkyloomApi {
   cancel(): Promise<void>;
   /** Past batches, newest first. */
   listHistory(): Promise<HistoryEntry[]>;
+  /** The Library (step 8): every saved asset with its prompt, provider, actual cost, source, tags and folder. `query` filters server-side; omit it to list everything. */
+  listLibrary(query?: LibraryQuery): Promise<LibraryAsset[]>;
+  /** Change one asset's tags and/or folder (`folder: null` clears it). Tags replace the whole list. */
+  updateLibraryAsset(runId: string, file: string, patch: LibraryAssetPatch): Promise<UpdateLibraryAssetResult>;
+  /** Create (or return the existing) share link for one asset. Web only: desktop/demo report that sharing needs the web server. */
+  shareLibraryAsset(runId: string, file: string): Promise<ShareLibraryAssetResult>;
   /** Open a past batch's folder in the system file manager (desktop only). */
   openHistory(id: string): Promise<void>;
   /** Web only: end the session. */

@@ -3,7 +3,8 @@ import { MAX_IDEAS_FILE_BYTES, parseIdeasFile } from './ideas.ts';
 import type { QueueEvent } from 'skyloom-core';
 import { createDemoApi } from './demoApi.ts';
 import { createWebApi } from './webApi.ts';
-import type { BatchOutcome, BatchRequest, ChatDraft, DraftRequest, EstimateResult, PendingBatch, ProviderInput, QueueJob, RecipeInfo, Schedule, ScheduleInput, SkyloomApi } from './shared/api.ts';
+import { searchLibrary } from './library.ts';
+import type { BatchOutcome, BatchRequest, ChatDraft, DraftRequest, EstimateResult, LibraryAsset, PendingBatch, ProviderInput, QueueJob, RecipeInfo, Schedule, ScheduleInput, SkyloomApi } from './shared/api.ts';
 
 const webMode = document.querySelector('meta[name="skyloom-mode"]')?.getAttribute('content') === 'web'; // set by the web server
 const api: SkyloomApi = window.skyloom ?? (webMode ? createWebApi() : createDemoApi());
@@ -30,6 +31,8 @@ let tab: 'batch' | 'chat' | 'history' | 'providers' = 'batch';
 let pendingFirstFrame: { runId: string; file: string; idea: string } | undefined;
 /** Queue poller for the batch tab: cleared when the tab is rebuilt or the page hides. */
 let queueTimer: ReturnType<typeof setInterval> | undefined;
+/** Library poller for the history tab: same 2 s rhythm as the queue cards, cleared on tab switch or page hide. */
+let libraryTimer: ReturnType<typeof setInterval> | undefined;
 /** Chat tab state, in-memory only: past brief → draft exchanges, the draft on screen, and the brief text (kept across tab switches). */
 let chatLog: Array<{ brief: string; count: number; quote: string }> = [];
 let chatDraft: ChatDraft | undefined;
@@ -49,6 +52,8 @@ function estimateNodes(r: EstimateResult, req: BatchRequest): (Node | string)[] 
 }
 
 async function render(): Promise<void> {
+  // Leaving the Library tab stops its 2 s poll (the batch tab's poller stops itself when idle instead).
+  if (tab !== 'history' && libraryTimer) { clearInterval(libraryTimer); libraryTimer = undefined; }
   const info = await api.info();
   const body = tab === 'batch' ? await batchView() : tab === 'chat' ? await chatView() : tab === 'history' ? await historyView(info.mode === 'demo') : await providersView(info.mode === 'demo' || info.secureKeys, info.mode === 'demo');
   root.replaceChildren(
@@ -58,7 +63,7 @@ async function render(): Promise<void> {
         h('span', { class: `badge${info.mode === 'demo' ? ' warn' : ''}` }, info.mode === 'demo' ? 'Chạy thử' : info.mode === 'web' ? 'Web' : 'Máy tính'),
         h('nav', { class: 'tabs', role: 'tablist' },
           ...(['batch', 'chat', 'history', 'providers'] as const).map((t) =>
-            h('button', { role: 'tab', 'aria-selected': tab === t, onclick: () => { tab = t; void render(); } }, t === 'batch' ? 'Tạo lô' : t === 'chat' ? 'Trò chuyện' : t === 'history' ? 'Lịch sử' : 'Nhà cung cấp'))),
+            h('button', { role: 'tab', 'aria-selected': tab === t, onclick: () => { tab = t; void render(); } }, t === 'batch' ? 'Tạo lô' : t === 'chat' ? 'Trò chuyện' : t === 'history' ? 'Thư viện' : 'Nhà cung cấp'))),
         ...(api.logout ? [h('button', { class: 'btn ghost', onclick: () => void api.logout!() }, 'Đăng xuất')] : [])),
       ...(info.note ? [h('div', { class: 'note' }, info.note)] : []),
       body));
@@ -122,7 +127,7 @@ async function batchView(): Promise<HTMLElement> {
   };
   refInput.addEventListener('change', () => { void importRefs(refInput.files); refInput.value = ''; });
   const frameName = h('span', { class: 'idea' });
-  const frameField = field('Khung hình đầu', h('div', { class: 'row' }, frameName, h('button', { class: 'btn ghost', onclick: () => { pendingFirstFrame = undefined; syncMode(); } }, 'Bỏ')), 'Ảnh đã lưu trong Lịch sử, dùng làm khung hình đầu cho mọi clip trong lô.');
+  const frameField = field('Khung hình đầu', h('div', { class: 'row' }, frameName, h('button', { class: 'btn ghost', onclick: () => { pendingFirstFrame = undefined; syncMode(); } }, 'Bỏ')), 'Ảnh đã lưu trong Thư viện, dùng làm khung hình đầu cho mọi clip trong lô.');
   const estimateBox = h('div', { class: 'estimate', 'aria-live': 'polite' });
   const spendLine = h('div', { class: 'hint', 'aria-live': 'polite' });
   const queueList = h('ul', { class: 'items' });
@@ -320,7 +325,7 @@ async function batchView(): Promise<HTMLElement> {
     });
     const ok = out.items.filter((i) => i.ok).length;
     summary.className = 'summary';
-    summary.textContent = out.cancelled ? `Đã huỷ. Đã tiêu ${usdText(out.spentMicro)}.` : `${ok}/${out.items.length} thành công. Đã tiêu ${usdText(out.spentMicro)}.${out.outputDir ? (webMode ? ' Xem file trong tab Lịch sử.' : ` Đã lưu bản ghi vào ${out.outputDir}`) : ''}`;
+    summary.textContent = out.cancelled ? `Đã huỷ. Đã tiêu ${usdText(out.spentMicro)}.` : `${ok}/${out.items.length} thành công. Đã tiêu ${usdText(out.spentMicro)}.${out.outputDir ? (webMode ? ' Xem file trong tab Thư viện.' : ` Đã lưu bản ghi vào ${out.outputDir}`) : ''}`;
   }
 
   const view = h('div', {},
@@ -457,20 +462,117 @@ function mediaPreview(src: string): HTMLElement {
   return /\.(mp4|webm|mov)$/i.test(src) ? h('video', { src, controls: true, preload: 'none', class: 'preview' }) : h('img', { src, loading: 'lazy', alt: '', class: 'preview' });
 }
 
+/**
+ * Library (step 8): every saved asset with its prompt, provider, actual cost
+ * and source, plus tags/folders and a share link. The list polls every 2 s
+ * like the queue cards; filters apply client-side over the fetched list so
+ * typing stays instant, and a poll tick is skipped while the user is editing
+ * a tag or folder inside the list (otherwise the re-render would eat the input).
+ */
 async function historyView(demo: boolean): Promise<HTMLElement> {
-  const runs = await api.listHistory();
-  if (runs.length === 0) return h('div', { class: 'card' }, h('h2', {}, 'Lịch sử'), h('div', { class: 'hint' }, 'Chưa có lô nào. Mỗi lô đã chạy sẽ hiện ở đây.'));
-  return h('div', {}, ...runs.map((r) => h('div', { class: 'card' },
-    h('h2', {}, new Date(r.createdAt).toLocaleString('vi-VN')),
-    h('div', { class: 'hint' }, `${r.okCount}/${r.count} thành công · đã tiêu ${usdText(r.spentMicro)}${r.cancelled ? ' · đã huỷ' : ''}`),
-    h('details', {}, h('summary', {}, 'Chi tiết'),
-      h('ul', { class: 'items' }, ...r.items.map((it) => h('li', {}, h('span', { class: 'idea', title: it.idea }, it.idea),
-        h('span', { class: `st ${it.ok ? 'ok' : 'bad'}` }, it.ok ? `Xong${it.costMicro !== undefined ? ` · ${usdText(it.costMicro)}` : ''}` : 'Lỗi'),
-        h('span', { class: 'sub' }, ...(it.file && api.mediaUrl ? [h('a', { href: api.mediaUrl(r.id, it.file), target: '_blank', rel: 'noopener' }, it.file)] : [it.file ?? it.error ?? it.provider ?? ''])),
-        ...(it.file && api.mediaUrl ? [mediaPreview(api.mediaUrl(r.id, it.file))] : []),
-        // A saved still can start a video batch: the batch tab opens with this image as the first frame and its idea prefilled.
-        ...(it.ok && it.file && /\.(jpg|png|webp)$/i.test(it.file) ? [h('button', { class: 'btn ghost', onclick: () => { pendingFirstFrame = { runId: r.id, file: it.file!, idea: it.idea }; tab = 'batch'; void render(); } }, 'Dùng làm khung hình đầu')] : []))))),
-    ...(demo || webMode ? [] : [h('div', { class: 'row' }, h('button', { class: 'btn ghost', onclick: () => void api.openHistory(r.id) }, 'Mở thư mục'))]))));
+  const search = h('input', { placeholder: 'Tìm theo ý tưởng, prompt hoặc thẻ…', 'aria-label': 'Tìm trong Thư viện' }) as HTMLInputElement;
+  const folderSel = h('select', { 'aria-label': 'Lọc theo thư mục' }) as HTMLSelectElement;
+  const tagSel = h('select', { 'aria-label': 'Lọc theo thẻ' }) as HTMLSelectElement;
+  const kindSel = h('select', { 'aria-label': 'Lọc theo loại' }, h('option', { value: '' }, 'Ảnh + video'), h('option', { value: 'image' }, 'Ảnh'), h('option', { value: 'video' }, 'Video')) as HTMLSelectElement;
+  const providerSel = h('select', { 'aria-label': 'Lọc theo nhà cung cấp' }) as HTMLSelectElement;
+  const sourceSel = h('select', { 'aria-label': 'Lọc theo nguồn' }) as HTMLSelectElement;
+  const msg = h('div', { class: 'msg', 'aria-live': 'polite' });
+  const list = h('div', {});
+  let all: LibraryAsset[] = [];
+
+  const showMsg = (text: string, err = false): void => { msg.className = err ? 'msg err' : 'msg'; msg.textContent = text; };
+  /** Copy a share link; falls back to a plain message when the clipboard is unavailable. */
+  const copyText = async (text: string): Promise<void> => {
+    try { await navigator.clipboard.writeText(text); showMsg('Đã sao chép liên kết chia sẻ.'); }
+    catch { showMsg('Không sao chép được — hãy bôi đen rồi sao chép tay.', true); }
+  };
+  const fillSelect = (sel: HTMLSelectElement, values: string[], allLabel: string): void => {
+    const cur = sel.value;
+    sel.replaceChildren(h('option', { value: '' }, allLabel), ...values.map((v) => h('option', { value: v }, v)));
+    sel.value = values.includes(cur) ? cur : '';
+  };
+  const currentQuery = () => ({
+    ...(search.value.trim() ? { text: search.value.trim() } : {}),
+    ...(folderSel.value ? { folder: folderSel.value } : {}),
+    ...(tagSel.value ? { tag: tagSel.value } : {}),
+    ...(kindSel.value === 'image' || kindSel.value === 'video' ? { kind: kindSel.value as 'image' | 'video' } : {}),
+    ...(providerSel.value ? { provider: providerSel.value } : {}),
+    ...(sourceSel.value ? { source: sourceSel.value } : {}),
+  });
+  const renderList = (): void => {
+    const assets = searchLibrary(all, currentQuery());
+    if (assets.length === 0) {
+      list.replaceChildren(h('div', { class: 'hint' }, all.length === 0 ? 'Chưa có tài sản nào. Mỗi ảnh/video đã chạy xong sẽ hiện ở đây, kèm prompt, nhà cung cấp và chi phí thực tế.' : 'Không có tài sản nào khớp với bộ lọc.'));
+      return;
+    }
+    list.replaceChildren(...assets.map((a) => {
+      const tagInput = h('input', { placeholder: 'Thêm thẻ…', 'aria-label': `Thêm thẻ cho ${a.file}` }) as HTMLInputElement;
+      const folderInput = h('input', { value: a.folder ?? '', placeholder: 'Thư mục…', 'aria-label': `Thư mục cho ${a.file}` }) as HTMLInputElement;
+      const refresh = async (): Promise<void> => { await refreshLibrary(true); };
+      const card = h('div', { class: 'card' },
+        h('div', { class: 'hint' }, `${new Date(a.createdAt).toLocaleString('vi-VN')} · ${a.kind === 'image' ? 'Ảnh' : 'Video'} · ${a.file}`),
+        h('div', {}, a.idea),
+        ...(a.prompt ? [h('details', {}, h('summary', {}, 'Prompt'), h('div', { class: 'hint' }, a.prompt))] : []),
+        h('div', { class: 'hint' }, `${a.provider ?? '—'} · ${a.costMicro !== undefined ? `đã tiêu ${usdText(a.costMicro)}` : 'chưa có chi phí'} · nguồn: ${a.source ?? '—'}${a.folder ? ` · thư mục: ${a.folder}` : ''}`),
+        ...(api.mediaUrl ? [mediaPreview(api.mediaUrl(a.runId, a.file))] : []),
+        h('div', { class: 'row' }, ...a.tags.map((t) => h('button', { class: 'btn ghost', title: `Gỡ thẻ ${t}`, onclick: async () => {
+          const r = await api.updateLibraryAsset(a.runId, a.file, { tags: a.tags.filter((x) => x !== t) });
+          if (!r.ok) { showMsg(r.error, true); return; }
+          showMsg(''); await refresh();
+        } }, `${t} ×`))),
+        h('div', { class: 'row' }, tagInput,
+          h('button', { class: 'btn ghost', onclick: async () => {
+            const tag = tagInput.value.trim();
+            if (!tag) return;
+            const r = await api.updateLibraryAsset(a.runId, a.file, { tags: [...a.tags, tag] });
+            if (!r.ok) { showMsg(r.error, true); return; }
+            showMsg(''); await refresh();
+          } }, 'Thêm thẻ'),
+          folderInput,
+          h('button', { class: 'btn ghost', onclick: async () => {
+            const r = await api.updateLibraryAsset(a.runId, a.file, { folder: folderInput.value.trim() || null });
+            if (!r.ok) { showMsg(r.error, true); return; }
+            showMsg(''); await refresh();
+          } }, 'Lưu thư mục')),
+        h('div', { class: 'row' },
+          // A saved still can start a video batch: the batch tab opens with this image as the first frame and its idea prefilled.
+          ...(a.kind === 'image' ? [h('button', { class: 'btn ghost', onclick: () => { pendingFirstFrame = { runId: a.runId, file: a.file, idea: a.idea }; tab = 'batch'; void render(); } }, 'Dùng làm khung hình đầu')] : []),
+          ...(api.mediaUrl ? [a.shareUrl
+            ? h('button', { class: 'btn ghost', onclick: () => void copyText(a.shareUrl!) }, 'Sao chép liên kết')
+            : h('button', { class: 'btn ghost', onclick: async () => {
+              const r = await api.shareLibraryAsset(a.runId, a.file);
+              if (!r.ok) { showMsg(r.error, true); return; }
+              await refresh();
+              void copyText(r.shareUrl);
+            } }, 'Tạo liên kết chia sẻ')] : []),
+          ...(demo || webMode ? [] : [h('button', { class: 'btn ghost', onclick: () => void api.openHistory(a.runId) }, 'Mở thư mục')])));
+      return card;
+    }));
+  };
+  /** Re-fetch the Library and re-render the list; `force` renders even while the user is editing (after their own save). */
+  const refreshLibrary = async (force = false): Promise<void> => {
+    if (!force && list.contains(document.activeElement)) return; // do not eat an in-progress tag/folder edit
+    try { all = await api.listLibrary(); } catch { return; }
+    fillSelect(folderSel, [...new Set(all.map((a) => a.folder).filter((f): f is string => !!f))].sort(), 'Mọi thư mục');
+    fillSelect(tagSel, [...new Set(all.flatMap((a) => a.tags))].sort(), 'Mọi thẻ');
+    fillSelect(providerSel, [...new Set(all.map((a) => a.provider).filter((p): p is string => !!p))].sort(), 'Mọi nhà cung cấp');
+    fillSelect(sourceSel, [...new Set(all.map((a) => a.source).filter((s): s is string => !!s))].sort(), 'Mọi nguồn');
+    renderList();
+  };
+  search.addEventListener('input', renderList);
+  for (const el of [folderSel, tagSel, kindSel, providerSel, sourceSel]) el.addEventListener('change', renderList);
+  if (libraryTimer) { clearInterval(libraryTimer); libraryTimer = undefined; }
+  await refreshLibrary(true);
+  libraryTimer = setInterval(() => void refreshLibrary(), 2000);
+  window.addEventListener('pagehide', () => { if (libraryTimer) { clearInterval(libraryTimer); libraryTimer = undefined; } }, { once: true });
+
+  return h('div', {},
+    h('div', { class: 'card' }, h('h2', {}, 'Thư viện'),
+      h('div', { class: 'hint' }, 'Ảnh/video đã lưu, kèm prompt, nhà cung cấp, chi phí thực tế và nguồn (lô tay / công thức / lịch chạy). Gắn thẻ, xếp thư mục, tìm kiếm và chia sẻ từng tài sản.'),
+      search,
+      h('div', { class: 'grid mt12' }, field('Thư mục', folderSel), field('Thẻ', tagSel), field('Loại', kindSel), field('Nhà cung cấp', providerSel), field('Nguồn', sourceSel)),
+      msg),
+    list);
 }
 
 async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLElement> {

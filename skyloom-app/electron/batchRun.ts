@@ -16,7 +16,7 @@ export async function runToFolder(
   req: BatchRequest,
   base: string,
   dl: DownloadOptions = {},
-  opts?: { jobId?: string; signal?: AbortSignal },
+  opts?: { jobId?: string; signal?: AbortSignal; source?: string },
 ): Promise<(BatchOutcome & { runId: string; dir: string }) | { error: string }> {
   const runId = newRunId();
   const dir = join(base, runId);
@@ -25,6 +25,7 @@ export async function runToFolder(
   if ('error' in out) return out;
   const saved = await downloadBatch(out, dir, { ...dl, subdir });
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, 'batch.json'), JSON.stringify({ request: req, outcome: saved }, null, 2));
+  // The run's source (manual / recipe:<id> / schedule:<id>) is recorded next to the outcome, so History — and the Library built on it — can say where each asset came from.
+  await writeFile(join(dir, 'batch.json'), JSON.stringify({ request: req, outcome: saved, ...(opts?.source ? { source: opts.source } : {}) }, null, 2));
   return { ...saved, runId, dir };
 }

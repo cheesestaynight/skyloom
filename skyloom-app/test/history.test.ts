@@ -35,6 +35,23 @@ describe('listHistory', () => {
     for (let i = 0; i < 5; i++) await run(`2026-10-17T00-00-0${i}-000Z`, { outcome: { items: [] } });
     expect(await listHistory(base, 2)).toHaveLength(2);
   });
+  it('reads per-asset metadata (step 8): prompt, kind and the run source; old manifests without them list fine', async () => {
+    await run('2026-12-04T10-00-00-000Z', {
+      source: 'schedule:s-2026-12-04T00-00-00-000Z-0000',
+      outcome: { spentMicro: 130000, items: [
+        { idea: 'sunset', ok: true, provider: 'veo-lite', costMicro: 80000, file: 'videos/001.mp4', prompt: 'A slow cinematic shot of the sun setting.' },
+        { idea: 'cat', ok: true, provider: 'nano', costMicro: 50000, file: 'images/002.png', prompt: 'A cat in a teacup.' },
+      ] },
+    });
+    await run('2026-12-03T09-00-00-000Z', { outcome: { spentMicro: 100000, items: [{ idea: 'old', ok: true, provider: 'kling', costMicro: 100000, file: 'videos/001.mp4' }] } });
+    const h = await listHistory(base);
+    expect(h[0]).toMatchObject({ source: 'schedule:s-2026-12-04T00-00-00-000Z-0000' });
+    expect(h[0]!.items[0]).toEqual({ idea: 'sunset', ok: true, provider: 'veo-lite', costMicro: 80000, file: 'videos/001.mp4', prompt: 'A slow cinematic shot of the sun setting.', kind: 'video' });
+    expect(h[0]!.items[1]).toMatchObject({ kind: 'image', prompt: 'A cat in a teacup.' });
+    expect(h[1]!.items[0]).toMatchObject({ kind: 'video', provider: 'kling' });
+    expect(h[1]!.items[0]!.prompt).toBeUndefined();
+    expect(h[1]!.source).toBeUndefined();
+  });
 });
 
 describe('runDir', () => {

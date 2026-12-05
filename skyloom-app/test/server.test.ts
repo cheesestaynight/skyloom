@@ -449,3 +449,78 @@ describe('schedules (step 7)', () => {
     expect((await list(cookie))).toHaveLength(1);
   });
 });
+
+describe('library (step 8)', () => {
+  const RUN = '2026-12-04T10-00-00-000Z';
+  async function seed() {
+    await mkdir(join(dir, 'data', 'runs', RUN, 'videos'), { recursive: true });
+    await mkdir(join(dir, 'data', 'runs', RUN, 'images'), { recursive: true });
+    await writeFile(join(dir, 'data', 'runs', RUN, 'videos', '001.mp4'), '0123456789');
+    await writeFile(join(dir, 'data', 'runs', RUN, 'images', '002.png'), 'PNGDATA');
+    await writeFile(join(dir, 'data', 'runs', RUN, 'batch.json'), JSON.stringify({
+      source: 'manual',
+      outcome: { spentMicro: 130000, items: [
+        { idea: 'sunset', ok: true, provider: 'veo-lite', costMicro: 80000, file: 'videos/001.mp4', prompt: 'A slow cinematic shot of the sun setting.' },
+        { idea: 'cat', ok: true, provider: 'nano', costMicro: 50000, file: 'images/002.png', prompt: 'A cat in a teacup.' },
+      ] },
+    }));
+  }
+  it('needs a session for the Library API; the share route needs its token instead', async () => {
+    await start(); await seed();
+    expect((await get('/api/library')).status).toBe(401);
+    expect((await post('/api/library/asset', {})).status).toBe(401);
+    expect((await post('/api/library/share', {})).status).toBe(401);
+    expect((await get(`/share/${RUN}/videos/001.mp4`)).status).toBe(404); // no token: same 404 as /media for a missing file
+    expect((await get(`/share/${RUN}/videos/001.mp4?t=${'0'.repeat(32)}`)).status).toBe(404);
+  });
+  it('lists assets with prompt, provider, actual cost and source, and filters server-side', async () => {
+    await start(); await seed();
+    const cookie = await login();
+    const all = await (await get('/api/library', cookie)).json() as Array<Record<string, unknown>>;
+    expect(all).toHaveLength(2);
+    expect(all[0]).toMatchObject({ runId: RUN, file: 'videos/001.mp4', kind: 'video', provider: 'veo-lite', costMicro: 80000, source: 'manual', tags: [] });
+    expect(all[0]!.prompt).toContain('sun setting');
+    expect(all[1]).toMatchObject({ file: 'images/002.png', kind: 'image', provider: 'nano', costMicro: 50000 });
+    const images = await (await get('/api/library?kind=image', cookie)).json() as unknown[];
+    expect(images).toHaveLength(1);
+    const found = await (await get('/api/library?text=teacup', cookie)).json() as unknown[];
+    expect(found).toHaveLength(1);
+    expect(await (await get('/api/library?text=zzz', cookie)).json()).toEqual([]);
+    expect(await (await get('/api/library?provider=veo-lite', cookie)).json()).toHaveLength(1);
+  });
+  it('updates tags/folders, and the change survives in library.json', async () => {
+    await start(); await seed();
+    const cookie = await login();
+    const r = await post('/api/library/asset', { runId: RUN, file: 'videos/001.mp4', patch: { tags: ['Ad', ' harbour '], folder: 'Quảng cáo' } }, { cookie });
+    expect(r.status).toBe(200);
+    const updated = (await r.json() as { asset: Record<string, unknown> }).asset;
+    expect(updated).toMatchObject({ tags: ['ad', 'harbour'], folder: 'Quảng cáo' });
+    const listed = await (await get('/api/library?tag=ad', cookie)).json() as Array<Record<string, unknown>>;
+    expect(listed).toHaveLength(1);
+    expect(JSON.parse(await readFile(join(dir, 'data', 'library.json'), 'utf8'))).toMatchObject({ [`${RUN}/videos/001.mp4`]: { tags: ['ad', 'harbour'], folder: 'Quảng cáo' } });
+    expect((await post('/api/library/asset', { runId: RUN, file: 'videos/009.mp4', patch: { tags: ['x'] } }, { cookie })).status).toBe(404);
+    expect((await post('/api/library/asset', { runId: RUN, file: '../../etc/passwd', patch: { tags: ['x'] } }, { cookie })).status).toBe(400);
+  });
+  it('a share link resolves to the asset without a session, and only to that asset', async () => {
+    await start(); await seed();
+    const cookie = await login();
+    const shared = await (await post('/api/library/share', { runId: RUN, file: 'videos/001.mp4' }, { cookie })).json() as { ok: boolean; shareUrl: string };
+    expect(shared.ok).toBe(true);
+    expect(shared.shareUrl).toMatch(new RegExp(`^/share/${RUN}/videos/001\\.mp4\\?t=[0-9a-f]{32}$`));
+    // No session needed — but /media still is (the share link is the only public way in).
+    expect((await get(`/media/${RUN}/videos/001.mp4`)).status).toBe(401);
+    const res = await get(shared.shareUrl);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('video/mp4');
+    expect(await res.text()).toBe('0123456789');
+    const token = new URL(shared.shareUrl, 'http://x').searchParams.get('t')!;
+    expect((await get(`/share/${RUN}/videos/001.mp4?t=${'0'.repeat(32)}`)).status).toBe(404); // wrong token
+    expect((await get(`/share/${RUN}/images/002.png?t=${token}`)).status).toBe(404); // right token, wrong asset
+    expect((await get(`/share/${RUN}/videos/%2e%2e%2fbatch.json?t=${token}`, cookie)).status).toBe(404); // traversal (encoded, like the /media test)
+    expect((await get(`/share/not-a-run/videos/001.mp4?t=${token}`)).status).toBe(404);
+    // Sharing again returns the same link (the token is stable, not rotated per call).
+    const again = await (await post('/api/library/share', { runId: RUN, file: 'videos/001.mp4' }, { cookie })).json() as { shareUrl: string };
+    expect(again.shareUrl).toBe(shared.shareUrl);
+    expect((await post('/api/library/share', { runId: RUN, file: 'videos/009.mp4' }, { cookie })).status).toBe(404);
+  });
+});

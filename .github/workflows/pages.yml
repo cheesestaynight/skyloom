@@ -1,5 +1,5 @@
 # Deploy the static landing page in `landing/` to GitHub Pages.
-# The site goes live at https://innovatorslabsky.github.io/skyloom/
+# The site goes live at https://cheesestaynight.github.io/skyloom/
 # (og:image points at the brand asset in main, served from
 # raw.githubusercontent.com, because the Pages deploy cannot carry
 # binary files through the API push used for this branch.)

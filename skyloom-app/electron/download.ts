@@ -17,7 +17,7 @@ export interface DownloadOptions {
   signal?: AbortSignal;
 }
 
-const EXT: Record<string, string> = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' };
+const EXT: Record<string, string> = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'audio/mpeg': '.mp3' };
 const isLoopback = (h: string) => h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
 
 function checkUrl(u: URL, o: DownloadOptions): void {
@@ -46,9 +46,9 @@ export async function downloadVideo(url: string, destNoExt: string, o: DownloadO
   if (!res) throw new Error('Quá nhiều lần chuyển hướng.');
   if (!res.ok || !res.body) throw new Error(`Tải video thất bại (HTTP ${res.status}).`);
   const type = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-  if (type && !type.startsWith('video/') && !type.startsWith('image/') && type !== 'application/octet-stream') {
+  if (type && !type.startsWith('video/') && !type.startsWith('image/') && !type.startsWith('audio/') && type !== 'application/octet-stream') {
     await res.body.cancel();
-    throw new Error(`Nơi lưu trả về "${type}", không phải video hoặc ảnh.`);
+    throw new Error(`Nơi lưu trả về "${type}", không phải video, ảnh hoặc nhạc.`);
   }
   const declared = Number(res.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > max) { await res.body.cancel(); throw new Error('Video lớn hơn giới hạn cho phép.'); }
@@ -78,27 +78,50 @@ export async function saveVideoBytes(dir: string, index: number, bytes: Uint8Arr
   return rel;
 }
 
-/** Save every finished item's video under `<dir>/videos/NN.<ext>`. File names never come from the URL. Failures are recorded per item. */
+/** Save every finished item's video under `<dir>/videos/NN.<ext>`, and its music bed (step 9) under `<dir>/audio/NN.mp3`. File names never come from the URL. Failures are recorded per item; a failed track download never fails the item. */
 export async function downloadBatch(out: BatchOutcome, dir: string, o: DownloadOptions = {}): Promise<BatchOutcome> {
   const sub = o.subdir ?? 'videos';
   const vdir = join(dir, sub);
   const items: ItemOutcome[] = [...out.items];
   const todo = items.map((it, i) => ({ it, i })).filter((x) => x.it.ok && x.it.mediaUrl && !x.it.file);
-  if (todo.length === 0) return out;
-  await mkdir(vdir, { recursive: true });
-  let next = 0;
-  const worker = async () => {
-    for (let k = next++; k < todo.length; k = next++) {
-      const { it, i } = todo[k]!;
-      const name = String(i + 1).padStart(3, '0');
-      try {
-        const path = await downloadVideo(it.mediaUrl!, join(vdir, name), o);
-        items[i] = { ...it, file: `${sub}/${path.split(/[\\/]/).pop()}` };
-      } catch (e) {
-        items[i] = { ...it, downloadError: (e as Error).message };
+  const audioTodo = items.map((it, i) => ({ it, i })).filter((x) => x.it.ok && x.it.audioUrl && !x.it.audioFile);
+  if (todo.length === 0 && audioTodo.length === 0) return out;
+  if (todo.length > 0) {
+    await mkdir(vdir, { recursive: true });
+    let next = 0;
+    const worker = async () => {
+      for (let k = next++; k < todo.length; k = next++) {
+        const { it, i } = todo[k]!;
+        const name = String(i + 1).padStart(3, '0');
+        try {
+          const path = await downloadVideo(it.mediaUrl!, join(vdir, name), o);
+          items[i] = { ...it, file: `${sub}/${path.split(/[\\/]/).pop()}` };
+        } catch (e) {
+          items[i] = { ...it, downloadError: (e as Error).message };
+        }
       }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(3, todo.length) }, worker));
+    };
+    await Promise.all(Array.from({ length: Math.min(3, todo.length) }, worker));
+  }
+  if (audioTodo.length > 0) {
+    await mkdir(join(dir, 'audio'), { recursive: true });
+    let nextA = 0;
+    const workerA = async () => {
+      for (let k = nextA++; k < audioTodo.length; k = nextA++) {
+        const { i } = audioTodo[k]!;
+        const name = String(i + 1).padStart(3, '0');
+        // Read the CURRENT item, not the pre-video-pass snapshot: an item in
+        // both passes would otherwise lose the `file` the video pass just set.
+        const cur = items[i]!;
+        try {
+          const path = await downloadVideo(cur.audioUrl!, join(dir, 'audio', name), o);
+          items[i] = { ...cur, audioFile: `audio/${path.split(/[\\/]/).pop()}` };
+        } catch (e) {
+          items[i] = { ...cur, audioError: (e as Error).message };
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, audioTodo.length) }, workerA));
+  }
   return { ...out, items };
 }

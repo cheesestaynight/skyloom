@@ -714,16 +714,21 @@ export class SkyloomService {
   }
 
   /** Price the same media call against every registered video provider, in registration order. A provider that cannot serve it shows why instead of a price. */
-  async #breakdown(registry: Registry, spec: BatchSpec): Promise<BreakdownRow[]> {
+  async #breakdown(registry: Registry, spec: BatchSpec, strategy: BatchRequest['strategy']): Promise<BreakdownRow[]> {
     const configs = new Map((await this.#o.config.load()).map((c) => [c.id, c]));
     const probe = spec.ideas[0] ?? '';
     // The probe carries a first frame for chain batches (a dummy that is never sent) and for fixed-frame
     // video batches, so each row prices its image-to-video leg — or says why it cannot serve it.
     const mediaCall: VideoCall = { kind: 'video', prompt: probe, ...spec.video, ...(spec.kind === 'chain' ? { imageUrl: CHAIN_PROBE_IMAGE } : spec.firstFrameImage ? { imageUrl: spec.firstFrameImage } : {}) };
     // Text expansion costs the same whatever video provider runs, so it is added to every row for comparability.
-    const text = spec.expandWithText ? registry.cheapest({ kind: 'text', prompt: probe }).cost : 0;
+    // No text provider means "no expansion" (cost 0), not a failed quote — only NoProviderError is swallowed here.
+    // A chain's still is priced with the same strategy the run will use, so the row total matches the run.
+    let text = 0;
+    if (spec.expandWithText) {
+      try { text = registry.pick({ kind: 'text', prompt: probe }, strategy).cost; } catch (e) { if (!(e instanceof NoProviderError)) throw e; }
+    }
     // A chain's still costs the same whatever video provider runs, so it is added to every row too.
-    const image = spec.kind === 'chain' ? registry.cheapest(imageCall(spec, probe)).cost : 0;
+    const image = spec.kind === 'chain' ? registry.pick(imageCall(spec, probe), strategy).cost : 0;
     return registry.list().filter((p) => p.kinds.includes('video')).map((p) => {
       try {
         const videoCost = p.estimate(mediaCall);
@@ -747,8 +752,9 @@ export class SkyloomService {
     try {
       const registry = await this.#registry();
       const spec = this.#spec(resolved.req);
-      const e = estimateBatch(registry, spec);
-      const estimate: EstimateResult = r.mode === 'image' ? { ok: true, ...e } : { ok: true, ...e, breakdown: await this.#breakdown(registry, spec) };
+      // The quote prices the providers the chosen strategy picks, so it names the provider the run will use first.
+      const e = estimateBatch(registry, spec, resolved.req.strategy);
+      const estimate: EstimateResult = r.mode === 'image' ? { ok: true, ...e } : { ok: true, ...e, breakdown: await this.#breakdown(registry, spec, resolved.req.strategy) };
       try {
         this.#ledger.check(e.total);
       } catch (err) {
@@ -867,9 +873,10 @@ export class SkyloomService {
     }
     const signal = opts?.signal ?? new AbortController().signal;
     try {
-      // Text expansion ("Enhance Prompt") already runs through the user's cheapest text provider
+      // Text expansion ("Enhance Prompt") runs through the strategy's text provider
       // (openai-compat-text); the system prompt just differs by output kind. No new key is needed:
       // the same text provider the user configured for video expansion serves image batches too.
+      // With no text provider at all, expansion is skipped and the original idea runs (see pipeline).
       const { items } = await runBatch(queue, { ...this.#spec(resolved.req), system: r.mode === 'image' ? 'Viết một mô tả ảnh chi tiết, cụ thể, bằng một đoạn văn.' : 'Viết một mô tả cảnh quay ngắn, cụ thể, bằng một đoạn văn.' }, signal);
       return {
         spentMicro: budget.spent,

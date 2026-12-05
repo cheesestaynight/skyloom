@@ -33,7 +33,7 @@
     "vitest": "^5.0.4"
   },
   "author": "Innovators Lab",
-  "homepage": "https://github.com/innovatorslabsky/skyloom",
+  "homepage": "https://github.com/cheesestaynight/skyloom",
   "build": {
     "appId": "com.innovatorslab.skyloom",
     "productName": "Skyloom",
@@ -82,7 +82,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/innovatorslabsky/skyloom.git",
+    "url": "git+https://github.com/cheesestaynight/skyloom.git",
     "directory": "skyloom-app"
   }
 }

@@ -200,6 +200,34 @@ describe('fal video provider', () => {
     expect(seen[0]!.body).toMatchObject({ prompt: 'núi', duration: 5, seed: 7 });
   });
 
+  it('with expansion on and no text provider, the batch runs with the original idea instead of failing', async () => {
+    const seen: { body?: any }[] = [];
+    let origin = '';
+    const server = createServer((rq, rs) => {
+      let raw = '';
+      rq.on('data', (d) => (raw += d));
+      rq.on('end', () => {
+        rs.setHeader('content-type', 'application/json');
+        if (rq.method === 'POST') {
+          seen.push({ body: JSON.parse(raw) });
+          rs.end(JSON.stringify({ request_id: 'r', status_url: `${origin}/v/m/requests/r/status`, response_url: `${origin}/v/m/requests/r` }));
+        } else if (rq.url!.endsWith('/status')) rs.end(JSON.stringify({ status: 'COMPLETED' }));
+        else rs.end(JSON.stringify({ video: { url: 'https://cdn.example/v.mp4' } }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    close = () => new Promise((r) => server.close(() => r()));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, retryBaseMs: 1, pollIntervalMs: 1 });
+    await s.saveProvider(fal({ baseUrl: origin, model: 'v/m' }));
+    const out = await s.run(req({ ideas: ['núi'], durationSec: 5, expandWithText: true }));
+    if ('error' in out) throw new Error(out.error);
+    expect(out.items[0]).toMatchObject({ ok: true, provider: 'fal-wan', prompt: 'núi' });
+    expect(out.spentMicro).toBe(500_000); // video only: 5 s × $0.10, no expansion cost
+    expect(seen[0]!.body).toMatchObject({ prompt: 'núi' });
+  });
+
   it('presets: rejects unknown ids and refuses a clip length the model cannot make, before spending anything', async () => {
     expect(validateProvider(fal({ preset: 'nope' }))).toMatch(/Mẫu/);
     const m = memory();
@@ -263,6 +291,35 @@ describe('veo video provider', () => {
     expect(bd5[0].unavailable).toBeUndefined();
     expect(bd5[1].unavailable).toMatch(/4\/6\/8/);
     expect(bd5[2].unavailable).toMatch(/4\/6\/8/);
+  });
+});
+
+describe('quote follows the chosen strategy; missing text provider means no expansion', () => {
+  const base: ProviderInput = { id: 'fal-veo', label: 'veo', kind: 'fal-video', baseUrl: '', model: 'fal-ai/veo3.1/lite', apiKey: 'fal-secret' };
+  const lite = (over: Partial<ProviderInput> = {}): ProviderInput => ({ ...base, id: 'veo-lite', label: 'Veo 3.1 Lite', preset: 'veo-3.1-lite', ...over });
+  const kling = (over: Partial<ProviderInput> = {}): ProviderInput => ({ ...base, id: 'kling', label: 'Kling', preset: 'kling-v3-standard', model: 'fal-ai/kling-video/v3/standard/text-to-video', ...over });
+
+  it("under 'priority' the quote prices the first registered provider (Kling), not the cheapest (Veo Lite)", async () => {
+    // Live: the quote always priced cheapest (Veo Lite $0.30) while a 'priority' run billed the
+    // first-registered provider (Kling $0.50). Kling is registered first here on purpose.
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config });
+    await s.saveProvider(kling());
+    await s.saveProvider(lite());
+    expect(await s.estimate(req({ ideas: ['a'], durationSec: 8, resolution: '720p', strategy: 'priority' }))).toMatchObject({ ok: true, perItem: 672_000 }); // 8 s × $0.084 Kling silent
+    expect(await s.estimate(req({ ideas: ['a'], durationSec: 8, resolution: '720p', strategy: 'cheapest' }))).toMatchObject({ ok: true, perItem: 400_000 }); // 8 s × $0.05 Lite audio
+  });
+
+  it('with expansion on and no text provider, the quote is the media price only — not an error', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config });
+    await s.saveProvider(lite());
+    expect(await s.estimate(req({ ideas: ['a'], durationSec: 8, resolution: '720p', expandWithText: true }))).toMatchObject({ ok: true, perItem: 400_000 });
+  });
+
+  it('with expansion on and no provider at all, the quote still says no provider serves this batch', async () => {
+    const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()) });
+    expect(await s.estimate(req({ expandWithText: true }))).toMatchObject({ ok: false });
   });
 });
 

@@ -6,11 +6,11 @@ import { extname, join } from 'node:path';
 import { getRecipe } from 'skyloom-core';
 import { SkyloomService, validateBatch } from '../src/service.ts';
 import type { ServiceOptions } from '../src/service.ts';
-import type { AppInfo, BatchOutcome, BatchRequest, DraftRequest, ProviderInput, QueueJob, ScheduleInput, ScheduleUpdate } from '../src/shared/api.ts';
+import type { AppInfo, BatchOutcome, BatchRequest, DraftRequest, LibraryAssetPatch, ProviderInput, QueueJob, ScheduleInput, ScheduleUpdate } from '../src/shared/api.ts';
 import { runToFolder } from '../electron/batchRun.ts';
 import type { DownloadOptions } from '../electron/download.ts';
 import { listHistory, readFirstFrame, RUN_ID } from '../electron/history.ts';
-import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonPendingStore, jsonQueueStore, jsonScheduleStore } from '../electron/stores.ts';
+import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonLibraryStore, jsonPendingStore, jsonQueueStore, jsonScheduleStore } from '../electron/stores.ts';
 import type { createAuth } from './auth.ts';
 import { createLimiter, parseCookies } from './auth.ts';
 import { aesCipher } from './crypto.ts';
@@ -52,13 +52,15 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
     ledger: jsonLedgerStore(o.dataDir),
     pending: jsonPendingStore(o.dataDir),
     schedules: jsonScheduleStore(o.dataDir),
+    library: jsonLibraryStore(o.dataDir),
+    historyReader: () => listHistory(runsDir),
     firstFrameReader: (ref) => readFirstFrame(runsDir, ref),
     onEvent: broadcast,
     // The queue worker runs each batch to its run folder; the wrapper also keeps
     // /api/run/current (the page's live poll) in step with the worker.
     runner: async (job: QueueJob, signal: AbortSignal) => {
       current = { state: 'running', startedAt: Date.now() };
-      const out = await runToFolder(service, job.request, runsDir, o.download, { jobId: job.id, signal });
+      const out = await runToFolder(service, job.request, runsDir, o.download, { jobId: job.id, signal, source: job.source });
       if ('error' in out) { current = { state: 'error', error: out.error }; return { ok: false, error: out.error }; }
       const { dir: _dir, runId, ...outcome } = out;
       current = { state: 'done', outcome: { ...outcome, outputDir: runId } };
@@ -190,6 +192,20 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
       return json(req, res, 202, { ok: true, pendingId: created.pending.id, recipe: recipeId, status: 'awaiting-approval', estimate: created.pending.estimate });
     }
 
+    // ---- public share link (step 8): GET /share/<runId>/<kind>/<file>?t=<token>
+    // /media needs a login, so a shared asset gets its own bearer link instead:
+    // the token is a per-asset 128-bit random value stored in library.json, and
+    // the route serves exactly that one asset — no session, no listing, no
+    // guessing (a wrong or missing token is a plain 404, same as /media).
+    // Anyone holding the link can view the asset; there is no expiry, and a
+    // link dies only when its token is replaced by sharing the asset again.
+    const shareMatch = method === 'GET' ? /^\/share\/([^/]+)\/(videos|images)\/(\d{3}\.(?:mp4|webm|mov|jpg|png|webp))$/.exec(path) : null;
+    if (shareMatch) {
+      const token = url.searchParams.get('t') ?? '';
+      if (!token || !(await service.verifyShareToken(shareMatch[1]!, `${shareMatch[2]!}/${shareMatch[3]!}`, token))) return json(req, res, 404, { error: 'Không tìm thấy.' });
+      return serveMedia(req, res, `/media/${shareMatch[1]!}/${shareMatch[2]!}/${shareMatch[3]!}`, url.searchParams);
+    }
+
     // ---- everything below needs a valid session
     if (!o.auth.checkSession(parseCookies(req.headers.cookie)[COOKIE])) {
       if (method === 'GET' && (path === '/' || path === '/index.html')) { res.writeHead(302, { ...baseHeaders(req), location: '/login', 'cache-control': 'no-store' }); return void res.end(); }
@@ -208,6 +224,17 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
       if (path === '/api/pending') return json(req, res, 200, await service.listPending());
       if (path === '/api/schedules') return json(req, res, 200, await service.listSchedules());
       if (path === '/api/history') return json(req, res, 200, await listHistory(runsDir));
+      // Library (step 8): enriched assets with search/filter, same login + CSRF as the other /api/* routes.
+      if (path === '/api/library') {
+        return json(req, res, 200, await service.listLibrary({
+          ...(url.searchParams.get('text') ? { text: url.searchParams.get('text')! } : {}),
+          ...(url.searchParams.get('folder') ? { folder: url.searchParams.get('folder')! } : {}),
+          ...(url.searchParams.get('tag') ? { tag: url.searchParams.get('tag')! } : {}),
+          ...(url.searchParams.get('kind') === 'image' || url.searchParams.get('kind') === 'video' ? { kind: url.searchParams.get('kind') as 'image' | 'video' } : {}),
+          ...(url.searchParams.get('provider') ? { provider: url.searchParams.get('provider')! } : {}),
+          ...(url.searchParams.get('source') ? { source: url.searchParams.get('source')! } : {}),
+        }));
+      }
       if (path === '/api/queue') return json(req, res, 200, await service.listQueue());
       if (path === '/api/spend') return json(req, res, 200, await service.spend());
       if (path === '/api/run/current') return json(req, res, 200, current);
@@ -258,6 +285,18 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
         return json(req, res, 200, r);
       }
       if (path === '/api/cancel') { await service.cancel(); return json(req, res, 200, { ok: true }); }
+      if (path === '/api/library/asset') {
+        const b = (await readJson(req)) as { runId?: unknown; file?: unknown; patch?: unknown };
+        const r = await service.updateLibraryAsset(String(b.runId ?? ''), String(b.file ?? ''), (b.patch ?? {}) as LibraryAssetPatch);
+        if (!r.ok) return json(req, res, 'notFound' in r && r.notFound ? 404 : 400, { error: r.error });
+        return json(req, res, 200, r);
+      }
+      if (path === '/api/library/share') {
+        const b = (await readJson(req)) as { runId?: unknown; file?: unknown };
+        const r = await service.shareLibraryAsset(String(b.runId ?? ''), String(b.file ?? ''));
+        if (!r.ok) return json(req, res, 'notFound' in r && r.notFound ? 404 : 400, { error: r.error });
+        return json(req, res, 200, r);
+      }
       if (path === '/api/queue/cancel') {
         const b = (await readJson(req)) as { id?: unknown };
         const r = await service.cancelJob(String(b.id ?? ''));

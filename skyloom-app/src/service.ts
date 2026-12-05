@@ -1,11 +1,13 @@
-import { Budget, JobQueue, NoProviderError, Registry, SpendLedger, draftIdeas, estimateBatch, getRecipe, listRecipes, mapRecipeInput, memoryLedgerStore, mockProvider, MAX_BRIEF_CHARS, MAX_DRAFT_COUNT, CHAIN_PROBE_IMAGE, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falNanoBanana, falPreset, falVideo, imageCall, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateFirstFrameImage, validateReferenceImages } from 'skyloom-core';
+import { Budget, JobQueue, NoProviderError, Registry, SpendLedger, computeNextRunAt, draftIdeas, nextCronRun, estimateBatch, getRecipe, listRecipes, mapRecipeInput, memoryLedgerStore, mockProvider, parseCron, MAX_BRIEF_CHARS, MAX_DRAFT_COUNT, CHAIN_PROBE_IMAGE, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falNanoBanana, falPreset, falVideo, imageCall, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateFirstFrameImage, validateReferenceImages } from 'skyloom-core';
 import type { BatchSpec, Kind, LedgerStore, QueueEvent, SpendSummary, VideoCall } from 'skyloom-core';
 import { DurableBatchQueue, memoryQueueStore, newJobId } from './batchQueue.ts';
 import type { BatchRunner, QueueStore, RunnerResult } from './batchQueue.ts';
 import { memoryPendingStore, newPendingId, PENDING_ID_RE } from './pendingStore.ts';
 import type { PendingStore } from './pendingStore.ts';
+import { isSchedule, memoryScheduleStore, newScheduleId } from './scheduleStore.ts';
+import type { ScheduleStore } from './scheduleStore.ts';
 import { FIRST_FRAME_FILE_RE, RUN_ID_RE } from './shared/api.ts';
-import type { ApprovePendingResult, BatchOutcome, BatchRequest, BreakdownRow, ChatDraft, CreatePendingResult, DraftRequest, DraftResult, EnqueueResult, EstimateResult, FirstFrameRef, ItemOutcome, PendingBatch, ProviderConfig, ProviderInput, QueueJob, RecipeInfo, RejectPendingResult, RotateTokenResult, SpendStatus } from './shared/api.ts';
+import type { ApprovePendingResult, BatchOutcome, BatchRequest, BreakdownRow, ChatDraft, CreatePendingResult, CreateScheduleResult, DeleteScheduleResult, DraftRequest, DraftResult, EnqueueResult, EstimateResult, FirstFrameRef, ItemOutcome, PendingBatch, ProviderConfig, ProviderInput, QueueJob, RecipeInfo, RejectPendingResult, RotateTokenResult, RunScheduleResult, Schedule, ScheduleInput, ScheduleUpdate, SpendStatus, UpdateScheduleResult } from './shared/api.ts';
 
 export interface KeyStore {
   get(id: string): Promise<string | undefined>;
@@ -35,6 +37,10 @@ export interface ServiceOptions {
   ledger?: LedgerStore;
   /** Durable pending (quoted, unapproved) batches. In-memory when absent (demo mode, tests). */
   pending?: PendingStore;
+  /** Durable schedules (step 7). In-memory when absent (demo mode, tests). */
+  schedules?: ScheduleStore;
+  /** In-app scheduler tick, ms. Default 60_000; 0 disables the automatic tick (tests drive tickSchedules directly). */
+  schedulerIntervalMs?: number;
   now?: () => number;
   /** Batches running at once. Default 1. */
   maxConcurrentBatches?: number;
@@ -161,6 +167,12 @@ export class SkyloomService {
   #queue: DurableBatchQueue;
   #pendingStore: PendingStore;
   #pending: PendingBatch[] = [];
+  #scheduleStore: ScheduleStore;
+  #schedules: Schedule[] = [];
+  /** The in-app scheduler timer (start() only); unref'd so a service never keeps a process alive on its own. */
+  #schedulerTimer: ReturnType<typeof setInterval> | undefined;
+  /** Serialises scheduler ticks: a slow fire never overlaps the next tick. */
+  #ticking = false;
   /** Serialises webhook-token writes: two callers generating tokens at once used to load the same keys.json and lose one token. */
   #tokenChain: Promise<void> = Promise.resolve();
   #started: Promise<void> | undefined;
@@ -171,6 +183,7 @@ export class SkyloomService {
     const now = o.now ?? Date.now;
     this.#ledger = new SpendLedger(o.ledger ?? memoryLedgerStore(), now);
     this.#pendingStore = o.pending ?? memoryPendingStore();
+    this.#scheduleStore = o.schedules ?? memoryScheduleStore();
     this.#queue = new DurableBatchQueue({
       store: o.queue ?? memoryQueueStore(),
       ledger: this.#ledger,
@@ -180,13 +193,15 @@ export class SkyloomService {
     });
   }
 
-  /** Load the ledger + queue + pending list, recover interrupted jobs, start the worker. Idempotent; also called lazily by every public method. A failed start is retried on the next call. */
+  /** Load the ledger + queue + pending list + schedules, recover interrupted jobs, start the worker and the scheduler tick. Idempotent; also called lazily by every public method. A failed start is retried on the next call. */
   async start(): Promise<void> {
     if (!this.#started) {
       this.#started = (async () => {
         await this.#ledger.load();
         await this.#queue.start();
         await this.#loadPending();
+        await this.#loadSchedules();
+        this.#startScheduler();
       })();
       this.#started.catch(() => { this.#started = undefined; });
     }
@@ -194,6 +209,20 @@ export class SkyloomService {
   }
   #ensureStarted(): Promise<void> {
     return this.start();
+  }
+  /** Start the once-a-minute scheduler tick (no-op when disabled or already running). */
+  #startScheduler(): void {
+    if (this.#schedulerTimer !== undefined) return;
+    const interval = this.#o.schedulerIntervalMs ?? 60_000;
+    if (interval <= 0) return;
+    this.#schedulerTimer = setInterval(() => {
+      void this.tickSchedules().catch(() => { /* a failed tick is recorded on the schedule, never thrown */ });
+    }, interval);
+    (this.#schedulerTimer as unknown as { unref?: () => void }).unref?.();
+  }
+  /** Stop the scheduler tick (tests, shutdown). Schedules stay persisted and resume on the next start(). */
+  stopScheduler(): void {
+    if (this.#schedulerTimer !== undefined) { clearInterval(this.#schedulerTimer); this.#schedulerTimer = undefined; }
   }
 
   /** Load persisted pending batches; a broken file starts empty rather than failing startup (same rule as the queue). */
@@ -204,10 +233,23 @@ export class SkyloomService {
       && typeof p.recipeId === 'string' && typeof p.recipeName === 'string'
       && !!p.request && typeof p.request === 'object' && Array.isArray((p.request as { ideas?: unknown }).ideas)
       && !!p.estimate && typeof p.estimate === 'object' && (p.estimate as { ok?: unknown }).ok === true
-      && Number.isFinite(p.createdAt) && p.source === 'webhook');
+      && Number.isFinite(p.createdAt) && (p.source === 'webhook' || p.source === 'schedule'));
   }
   async #savePending(): Promise<void> {
     await this.#pendingStore.save(this.#pending);
+  }
+
+  /** Load persisted schedules; a broken file starts empty rather than failing startup (same rule as the queue). */
+  async #loadSchedules(): Promise<void> {
+    const raw = await this.#scheduleStore.load().catch(() => [] as Schedule[]);
+    this.#schedules = (Array.isArray(raw) ? raw : []).filter(isSchedule);
+  }
+  async #saveSchedules(): Promise<void> {
+    await this.#scheduleStore.save(this.#schedules);
+  }
+  /** Schedules as stored, newest last (creation order). Bodies are copied so callers cannot mutate the stored routine. */
+  #copySchedule(s: Schedule): Schedule {
+    return { ...s, body: { ...s.body } };
   }
 
   /** The worker's runner: an injected destination (runToFolder) or an in-memory run. */
@@ -233,6 +275,9 @@ export class SkyloomService {
    * the caps through the normal queue path. The quote-time cap check happens here.
    */
   async createPending(recipeId: string, body: unknown): Promise<CreatePendingResult> {
+    return this.#createPending(recipeId, body, 'webhook');
+  }
+  async #createPending(recipeId: string, body: unknown, source: PendingBatch['source']): Promise<CreatePendingResult> {
     const recipe = getRecipe(recipeId);
     if (!recipe) return { ok: false, error: 'Không tìm thấy công thức.' };
     const mapped = mapRecipeInput(recipe, body);
@@ -243,7 +288,7 @@ export class SkyloomService {
     await this.#ensureStarted();
     const pending: PendingBatch = {
       id: newPendingId(), recipeId: recipe.id, recipeName: recipe.name, request: p.req,
-      estimate: p.estimate, createdAt: (this.#o.now ?? Date.now)(), source: 'webhook',
+      estimate: p.estimate, createdAt: (this.#o.now ?? Date.now)(), source,
     };
     this.#pending.push(pending);
     await this.#savePending();
@@ -275,6 +320,183 @@ export class SkyloomService {
     this.#pending = this.#pending.filter((x) => x.id !== id);
     await this.#savePending();
     return { ok: true };
+  }
+
+  /**
+   * Scheduled routines (step 7): a recipe + input body + 5-field cron (UTC).
+   * The body is validated against the recipe at creation/update time (same
+   * mapRecipeInput the webhook trigger uses), so a routine can never be
+   * stored with input its recipe rejects — a fire then only fails on the
+   * quote/cap check, which is recorded on the schedule instead of crashing.
+   */
+  async listSchedules(): Promise<Schedule[]> {
+    await this.#ensureStarted();
+    return this.#schedules.map((s) => this.#copySchedule(s));
+  }
+  async createSchedule(input: ScheduleInput): Promise<CreateScheduleResult> {
+    if (!input || typeof input !== 'object') return { ok: false, error: 'Lịch chạy không hợp lệ.' };
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (!name || name.length > 100) return { ok: false, error: 'Lịch chạy cần tên hiển thị (tối đa 100 ký tự).' };
+    const recipe = typeof input.recipeId === 'string' ? getRecipe(input.recipeId) : undefined;
+    if (!recipe) return { ok: false, error: 'Không tìm thấy công thức.' };
+    if (!input.body || typeof input.body !== 'object' || Array.isArray(input.body)) return { ok: false, error: 'Nội dung lịch chạy phải là một đối tượng JSON.' };
+    const mapped = mapRecipeInput(recipe, input.body);
+    if ('error' in mapped) return { ok: false, error: mapped.error };
+    const parsed = parseCron(input.cron);
+    if ('error' in parsed) return { ok: false, error: parsed.error };
+    await this.#ensureStarted();
+    const now = (this.#o.now ?? Date.now)();
+    const schedule: Schedule = {
+      id: newScheduleId(), name, recipeId: recipe.id, recipeName: recipe.name, body: { ...input.body },
+      cron: parsed.schedule.expression, enabled: input.enabled !== false,
+      // autoRun is OFF unless the owner explicitly passes true for this routine.
+      autoRun: input.autoRun === true, createdAt: now,
+      nextRunAt: nextCronRun(parsed.schedule, now),
+    };
+    this.#schedules.push(schedule);
+    await this.#saveSchedules();
+    return { ok: true, schedule: this.#copySchedule(schedule) };
+  }
+  async updateSchedule(id: string, update: ScheduleUpdate): Promise<UpdateScheduleResult> {
+    await this.#ensureStarted();
+    const s = this.#schedules.find((x) => x.id === id);
+    if (!s) return { ok: false, error: 'Không tìm thấy lịch chạy.', notFound: true };
+    if (!update || typeof update !== 'object') return { ok: false, error: 'Thay đổi không hợp lệ.' };
+    let recipe = getRecipe(s.recipeId)!;
+    let recomputeNext = false;
+    if (update.name !== undefined) {
+      const name = typeof update.name === 'string' ? update.name.trim() : '';
+      if (!name || name.length > 100) return { ok: false, error: 'Lịch chạy cần tên hiển thị (tối đa 100 ký tự).' };
+      s.name = name;
+    }
+    if (update.recipeId !== undefined) {
+      const next = typeof update.recipeId === 'string' ? getRecipe(update.recipeId) : undefined;
+      if (!next) return { ok: false, error: 'Không tìm thấy công thức.' };
+      recipe = next;
+      s.recipeId = next.id;
+      s.recipeName = next.name;
+      recomputeNext = true;
+    }
+    if (update.body !== undefined) {
+      if (!update.body || typeof update.body !== 'object' || Array.isArray(update.body)) return { ok: false, error: 'Nội dung lịch chạy phải là một đối tượng JSON.' };
+      const mapped = mapRecipeInput(recipe, update.body);
+      if ('error' in mapped) return { ok: false, error: mapped.error };
+      s.body = { ...update.body };
+      recomputeNext = true;
+    }
+    if (update.cron !== undefined) {
+      const parsed = parseCron(update.cron);
+      if ('error' in parsed) return { ok: false, error: parsed.error };
+      s.cron = parsed.schedule.expression;
+      recomputeNext = true;
+    }
+    if (update.enabled !== undefined) s.enabled = update.enabled === true;
+    if (update.autoRun !== undefined) s.autoRun = update.autoRun === true;
+    if (recomputeNext) {
+      const parsed = parseCron(s.cron);
+      s.nextRunAt = 'error' in parsed ? null : nextCronRun(parsed.schedule, (this.#o.now ?? Date.now)());
+    }
+    await this.#saveSchedules();
+    return { ok: true, schedule: this.#copySchedule(s) };
+  }
+  async deleteSchedule(id: string): Promise<DeleteScheduleResult> {
+    await this.#ensureStarted();
+    if (!this.#schedules.some((x) => x.id === id)) return { ok: false, error: 'Không tìm thấy lịch chạy.', notFound: true };
+    this.#schedules = this.#schedules.filter((x) => x.id !== id);
+    await this.#saveSchedules();
+    return { ok: true };
+  }
+  /** Fire one routine right now (testing): same path as a due tick, bypassing the due time but still recording the result on the schedule. */
+  async runScheduleNow(id: string): Promise<RunScheduleResult> {
+    await this.#ensureStarted();
+    const s = this.#schedules.find((x) => x.id === id);
+    if (!s) return { ok: false, error: 'Không tìm thấy lịch chạy.', notFound: true };
+    const now = (this.#o.now ?? Date.now)();
+    await this.#fireSchedule(s, now, now, true);
+    return { ok: true, schedule: this.#copySchedule(s) };
+  }
+
+  /**
+   * One scheduler tick: fire every enabled routine whose next run is due.
+   * Never throws and never double-fires: a routine fires at most once per
+   * DUE minute — `lastRunMinute` records the due minute already fired, so a
+   * second tick in the same minute, or a restart before `nextRunAt` was
+   * advanced, skips the fire and just advances the next run. A fire whose
+   * quote/cap check fails creates no pending batch and records the failure
+   * (`lastResult: 'failed'` + `lastError`) on the schedule instead.
+   * After a fire the next run is computed strictly after now, so a routine
+   * that fires late never catch-up-fires the missed minutes.
+   */
+  async tickSchedules(nowMs?: number): Promise<Schedule[]> {
+    await this.#ensureStarted();
+    if (this.#ticking) return this.listSchedules();
+    this.#ticking = true;
+    try {
+      const now = nowMs ?? (this.#o.now ?? Date.now)();
+      for (const s of this.#schedules) {
+        if (!s.enabled || s.nextRunAt === null || s.nextRunAt > now) continue;
+        const dueMinute = Math.floor(s.nextRunAt / 60_000);
+        if (s.lastRunMinute === dueMinute) {
+          // Already fired for this due minute (second tick, or a restart before nextRunAt advanced): skip the fire, just advance.
+          s.nextRunAt = this.#nextAfter(s.cron, now);
+          await this.#saveSchedules();
+          continue;
+        }
+        await this.#fireSchedule(s, now, s.nextRunAt, false);
+        s.nextRunAt = this.#nextAfter(s.cron, now);
+        await this.#saveSchedules();
+      }
+      return this.listSchedules();
+    } finally {
+      this.#ticking = false;
+    }
+  }
+  #nextAfter(cron: string, fromMs: number): number | null {
+    const next = computeNextRunAt(cron, fromMs);
+    return 'error' in next ? null : next.nextRunAt;
+  }
+
+  /**
+   * Fire one routine: run its recipe input through the SAME path as the
+   * step-6 webhook trigger (validate + estimate + $10/day + $50/month cap
+   * check). By default that creates a QUOTED pending batch (never auto-run);
+   * with `autoRun` explicitly enabled for this routine it enqueues through
+   * the normal durable queue instead (caps re-checked at enqueue, and again
+   * at dequeue per step 4). The per-due-minute guard is persisted BEFORE
+   * running, so a concurrent tick or a restart mid-fire cannot fire twice.
+   * Any failure is recorded on the schedule; this method never throws.
+   */
+  async #fireSchedule(s: Schedule, nowMs: number, dueMs: number, force: boolean): Promise<void> {
+    const dueMinute = Math.floor(dueMs / 60_000);
+    if (!force && s.lastRunMinute === dueMinute) return;
+    s.lastRunMinute = dueMinute;
+    s.lastRunAt = nowMs;
+    s.lastResult = undefined;
+    s.lastError = undefined;
+    s.lastPendingId = undefined;
+    s.lastJobId = undefined;
+    await this.#saveSchedules();
+    try {
+      const recipe = getRecipe(s.recipeId);
+      if (!recipe) throw new Error('Không tìm thấy công thức.');
+      const mapped = mapRecipeInput(recipe, s.body);
+      if ('error' in mapped) throw new Error(mapped.error);
+      if (s.autoRun) {
+        const enq = await this.enqueue(mapped.request);
+        if (!enq.ok) throw new Error(enq.error);
+        s.lastResult = 'queued';
+        s.lastJobId = enq.job.id;
+      } else {
+        const created = await this.#createPending(recipe.id, s.body, 'schedule');
+        if (!created.ok) throw new Error(created.error);
+        s.lastResult = 'pending';
+        s.lastPendingId = created.pending.id;
+      }
+    } catch (e) {
+      s.lastResult = 'failed';
+      s.lastError = (e as Error).message;
+    }
+    await this.#saveSchedules();
   }
 
   /** One token per recipe, auto-generated (and stored encrypted) on first use. Serialised: concurrent callers must not generate from the same stale keys snapshot. */
@@ -636,7 +858,11 @@ export class SkyloomService {
     if (opts?.jobId) {
       const jobId = opts.jobId;
       queue.on((e) => {
-        if (e.type === 'done') this.#ledger.commit(jobId, e.cost, Date.now(), e.provider);
+        // The service clock (injected `now` in tests, real time in production) stamps the
+        // entry: a bare Date.now() here landed spend on the real UTC day while the
+        // ledger's day/month windows used the injected clock, so a batch run just
+        // after midnight UTC vanished from spentToday (failed step-4/6 tests 5/12).
+        if (e.type === 'done') this.#ledger.commit(jobId, e.cost, (this.#o.now ?? Date.now)(), e.provider);
       });
     }
     const signal = opts?.signal ?? new AbortController().signal;

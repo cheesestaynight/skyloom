@@ -3,7 +3,7 @@ import { MAX_IDEAS_FILE_BYTES, parseIdeasFile } from './ideas.ts';
 import type { QueueEvent } from 'skyloom-core';
 import { createDemoApi } from './demoApi.ts';
 import { createWebApi } from './webApi.ts';
-import type { BatchOutcome, BatchRequest, ChatDraft, DraftRequest, EstimateResult, PendingBatch, ProviderInput, QueueJob, SkyloomApi } from './shared/api.ts';
+import type { BatchOutcome, BatchRequest, ChatDraft, DraftRequest, EstimateResult, PendingBatch, ProviderInput, QueueJob, RecipeInfo, Schedule, ScheduleInput, SkyloomApi } from './shared/api.ts';
 
 const webMode = document.querySelector('meta[name="skyloom-mode"]')?.getAttribute('content') === 'web'; // set by the web server
 const api: SkyloomApi = window.skyloom ?? (webMode ? createWebApi() : createDemoApi());
@@ -128,6 +128,16 @@ async function batchView(): Promise<HTMLElement> {
   const queueList = h('ul', { class: 'items' });
   const pendingList = h('ul', { class: 'items' });
   const pendingMsg = h('div', { class: 'msg', 'aria-live': 'polite' });
+  const scheduleList = h('ul', { class: 'items' });
+  const scheduleMsg = h('div', { class: 'msg', 'aria-live': 'polite' });
+  const schedName = h('input', { placeholder: 'vd: Clip sáng thứ 2', 'aria-label': 'Tên lịch chạy' });
+  const schedRecipe = h('select', { 'aria-label': 'Công thức' });
+  const schedCron = h('input', { placeholder: '0 9 * * 1', value: '0 9 * * 1', 'aria-label': 'Biểu thức cron (UTC)' });
+  const schedIdeas = h('textarea', { rows: 3, placeholder: 'Mỗi dòng một ý tưởng', 'aria-label': 'Ý tưởng cho lịch chạy' });
+  const schedIdeasField = field('Ý tưởng', schedIdeas, 'Mỗi dòng một ý tưởng; công thức "5 clip từ bài blog" cần đúng 5 dòng.');
+  const schedPhoto = h('input', { placeholder: 'https://…/anh-san-pham.jpg', 'aria-label': 'Ảnh sản phẩm' });
+  const schedPhotoField = field('Ảnh sản phẩm', schedPhoto, 'Chỉ cho công thức ảnh sản phẩm 3 góc.');
+  const schedCreate = h('button', { class: 'btn' }, 'Thêm lịch chạy');
   const list = h('ul', { class: 'items' });
   const summary = h('div', { class: 'summary', 'aria-live': 'polite' });
   const runBtn = h('button', { class: 'btn' }, 'Chạy lô');
@@ -181,11 +191,59 @@ async function batchView(): Promise<HTMLElement> {
       } }, 'Bỏ'))));
     return true;
   };
+  /** Scheduled routines (step 7): recipe + cron (UTC) + next run + toggles + last result. Returns true while any routine exists (keeps the 2 s poll alive). */
+  const refreshSchedules = async (): Promise<boolean> => {
+    let items: Schedule[] = [];
+    try { items = await api.listSchedules(); } catch { return false; }
+    const recipes: RecipeInfo[] = [];
+    const sel = schedRecipe as HTMLSelectElement;
+    if (sel.options.length === 0) {
+      try { recipes.push(...(await api.listWebhooks())); } catch { /* the form still renders; creation will report the error */ }
+      sel.replaceChildren(...recipes.map((r) => h('option', { value: r.id }, `${r.name} (v${r.version})`)));
+    }
+    const syncPhoto = () => { schedPhotoField.toggleAttribute('hidden', sel.value !== 'product-photo-3-angles'); schedIdeasField.toggleAttribute('hidden', sel.value === 'product-photo-3-angles'); };
+    sel.onchange = syncPhoto;
+    syncPhoto();
+    if (items.length === 0) {
+      scheduleList.replaceChildren(h('li', {}, h('span', { class: 'hint' }, 'Chưa có lịch chạy nào.')));
+      return false;
+    }
+    scheduleList.replaceChildren(...items.map((s) => {
+      const last = s.lastResult === 'failed' ? `Lỗi lần chạy cuối: ${s.lastError ?? ''}`
+        : s.lastResult === 'queued' ? 'Lần chạy cuối: đã vào hàng chờ (tự chạy)'
+        : s.lastResult === 'pending' ? 'Lần chạy cuối: đã tạo lô chờ duyệt'
+        : s.lastRunAt ? `Chạy cuối: ${new Date(s.lastRunAt).toLocaleString('vi-VN')}` : 'Chưa chạy lần nào.';
+      const toggle = (label: string, on: boolean, title: string, fn: (v: boolean) => Promise<unknown>) =>
+        h('label', { class: 'check', title }, h('input', { type: 'checkbox', checked: on, onchange: async (e: Event) => { await fn((e.target as HTMLInputElement).checked); void refreshSchedules(); } }), label);
+      return h('li', {},
+        h('span', { class: 'idea', title: `${s.recipeName} · ${s.cron}` }, s.name),
+        h('span', { class: 'sub' }, `${s.recipeName} · ${s.cron} · chạy tiếp: ${s.nextRunAt === null ? 'không có (cron không xảy ra)' : new Date(s.nextRunAt).toLocaleString('vi-VN')}`),
+        h('span', { class: 'sub', title: last }, last),
+        toggle('Bật', s.enabled, 'Tắt thì lịch không chạy nữa, nhưng vẫn giữ lại.', (v) => api.updateSchedule(s.id, { enabled: v })),
+        toggle('Tự chạy', s.autoRun, 'Bật thì lô vào hàng chờ và chạy luôn khi tới giờ (vẫn kiểm tra trần $10/ngày + $50/tháng). Mặc định tắt: chỉ tạo lô chờ duyệt.', (v) => api.updateSchedule(s.id, { autoRun: v })),
+        h('button', { class: 'btn ghost', onclick: async () => { const r = await api.runScheduleNow(s.id); if (!r.ok) { scheduleMsg.className = 'msg err'; scheduleMsg.textContent = r.error; return; } scheduleMsg.className = 'msg'; scheduleMsg.textContent = ''; void refreshSchedules(); void refreshPending(); void refreshQueue(); } }, 'Chạy ngay'),
+        h('button', { class: 'btn ghost', onclick: async () => { await api.deleteSchedule(s.id); void refreshSchedules(); } }, 'Xoá'));
+    }));
+    return true;
+  };
+  schedCreate.addEventListener('click', async () => {
+    const recipeId = (schedRecipe as HTMLSelectElement).value;
+    const body: Record<string, unknown> = recipeId === 'product-photo-3-angles'
+      ? { photoUrl: (schedPhoto as HTMLInputElement).value.trim(), ...(schedIdeas.value.trim() ? { idea: schedIdeas.value.trim() } : {}) }
+      : { ideas: schedIdeas.value.split('\n').map((x) => x.trim()).filter(Boolean) };
+    const input: ScheduleInput = { name: (schedName as HTMLInputElement).value.trim(), recipeId, body, cron: (schedCron as HTMLInputElement).value.trim() };
+    const r = await api.createSchedule(input);
+    if (!r.ok) { scheduleMsg.className = 'msg err'; scheduleMsg.textContent = r.error; return; }
+    scheduleMsg.className = 'msg'; scheduleMsg.textContent = '';
+    (schedName as HTMLInputElement).value = ''; schedIdeas.value = ''; (schedPhoto as HTMLInputElement).value = '';
+    void refreshSchedules();
+  });
   const pollQueue = async (): Promise<void> => {
     await refreshSpend();
     const busy = await refreshQueue();
     const waiting = await refreshPending();
-    if (!busy && !waiting && queueTimer) { clearInterval(queueTimer); queueTimer = undefined; }
+    const hasSchedules = await refreshSchedules();
+    if (!busy && !waiting && !hasSchedules && queueTimer) { clearInterval(queueTimer); queueTimer = undefined; }
   };
   if (queueTimer) { clearInterval(queueTimer); queueTimer = undefined; }
   void pollQueue();
@@ -277,7 +335,10 @@ async function batchView(): Promise<HTMLElement> {
       h('div', { class: 'row' }, estBtn, runBtn, cancelBtn), estimateBox, spendLine),
     h('div', { class: 'card' }, h('h2', {}, 'Tiến độ'), list, summary),
     h('div', { class: 'card' }, h('h2', {}, 'Hàng chờ'), h('div', { class: 'hint' }, 'Lô mới chờ sau lô đang chạy thay vì báo lỗi; trần chi tiêu được kiểm lại lúc lô bắt đầu chạy.'), queueList),
-    h('div', { class: 'card' }, h('h2', {}, 'Chờ duyệt'), h('div', { class: 'hint' }, 'Lô webhook gửi tới chỉ nằm đây sau khi đã báo giá — chưa chạy gì cả. Duyệt thì lô vào hàng chờ, bỏ thì mất.'), pendingList, pendingMsg));
+    h('div', { class: 'card' }, h('h2', {}, 'Chờ duyệt'), h('div', { class: 'hint' }, 'Lô webhook gửi tới chỉ nằm đây sau khi đã báo giá — chưa chạy gì cả. Duyệt thì lô vào hàng chờ, bỏ thì mất.'), pendingList, pendingMsg),
+    h('div', { class: 'card' }, h('h2', {}, 'Lịch chạy'), h('div', { class: 'hint' }, 'Tới giờ, mỗi lịch chạy một công thức rồi tạo một lô đã báo giá nằm ở "Chờ duyệt" — không tự chạy, trừ khi bật "Tự chạy" cho riêng lịch đó (vẫn kiểm tra trần $10/ngày + $50/tháng). Giờ cron là giờ UTC (múi giờ của máy chủ).'),
+      h('div', { class: 'grid mt12' }, field('Tên lịch', schedName), field('Công thức', schedRecipe), field('Cron (phút giờ ngày tháng thứ, UTC)', schedCron, 'vd: 0 9 * * 1 = 09:00 UTC mỗi thứ 2.'), schedIdeasField, schedPhotoField),
+      h('div', { class: 'row' }, schedCreate), scheduleMsg, scheduleList));
   // Stills have no duration or resolution, and "expand with text" is only about prompts, so it stays available.
   // Chain batches make one still per idea, then one clip: duration/resolution are the video leg's, reference images are the still leg's.
   const syncMode = () => {

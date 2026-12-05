@@ -6,11 +6,11 @@ import { extname, join } from 'node:path';
 import { getRecipe } from 'skyloom-core';
 import { SkyloomService, validateBatch } from '../src/service.ts';
 import type { ServiceOptions } from '../src/service.ts';
-import type { AppInfo, BatchOutcome, BatchRequest, DraftRequest, ProviderInput, QueueJob } from '../src/shared/api.ts';
+import type { AppInfo, BatchOutcome, BatchRequest, DraftRequest, ProviderInput, QueueJob, ScheduleInput, ScheduleUpdate } from '../src/shared/api.ts';
 import { runToFolder } from '../electron/batchRun.ts';
 import type { DownloadOptions } from '../electron/download.ts';
 import { listHistory, readFirstFrame, RUN_ID } from '../electron/history.ts';
-import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonPendingStore, jsonQueueStore } from '../electron/stores.ts';
+import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonPendingStore, jsonQueueStore, jsonScheduleStore } from '../electron/stores.ts';
 import type { createAuth } from './auth.ts';
 import { createLimiter, parseCookies } from './auth.ts';
 import { aesCipher } from './crypto.ts';
@@ -51,6 +51,7 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
     queue: jsonQueueStore(o.dataDir),
     ledger: jsonLedgerStore(o.dataDir),
     pending: jsonPendingStore(o.dataDir),
+    schedules: jsonScheduleStore(o.dataDir),
     firstFrameReader: (ref) => readFirstFrame(runsDir, ref),
     onEvent: broadcast,
     // The queue worker runs each batch to its run folder; the wrapper also keeps
@@ -65,6 +66,9 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
     },
     ...o.serviceOptions,
   });
+  // The scheduler tick lives in the service: start it here (not lazily on the
+  // first request) so a due routine fires even when nobody is looking at the page.
+  void service.start();
   const ipLimiter = createLimiter(8);
   const globalLimiter = createLimiter(60); // blunts a spread-out guessing attempt that rotates client addresses
   const webhookLimiter = createLimiter(10, 60_000); // 10 webhook calls per recipe per minute, counted after the token checks out
@@ -202,6 +206,7 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
       if (path === '/api/providers') return json(req, res, 200, await service.listProviders());
       if (path === '/api/webhooks') return json(req, res, 200, await service.listWebhooks());
       if (path === '/api/pending') return json(req, res, 200, await service.listPending());
+      if (path === '/api/schedules') return json(req, res, 200, await service.listSchedules());
       if (path === '/api/history') return json(req, res, 200, await listHistory(runsDir));
       if (path === '/api/queue') return json(req, res, 200, await service.listQueue());
       if (path === '/api/spend') return json(req, res, 200, await service.spend());
@@ -233,6 +238,22 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
       if (pendingMatch) {
         const id = decodeURIComponent(pendingMatch[1]!);
         const r = pendingMatch[2] === 'approve' ? await service.approvePending(id) : await service.rejectPending(id);
+        if (!r.ok) return json(req, res, 'notFound' in r && r.notFound ? 404 : 400, { error: r.error });
+        return json(req, res, 200, r);
+      }
+      // Schedules (step 7): authed management, same login + CSRF as the other /api/* routes.
+      if (path === '/api/schedules') {
+        const r = await service.createSchedule((await readJson(req)) as ScheduleInput);
+        if (!r.ok) return json(req, res, 400, { error: r.error });
+        return json(req, res, 201, r);
+      }
+      const scheduleMatch = /^\/api\/schedules\/([^/]+)\/(update|delete|run-now)$/.exec(path);
+      if (scheduleMatch) {
+        const id = decodeURIComponent(scheduleMatch[1]!);
+        const action = scheduleMatch[2]!;
+        const r = action === 'update' ? await service.updateSchedule(id, (await readJson(req)) as ScheduleUpdate)
+          : action === 'delete' ? await service.deleteSchedule(id)
+          : await service.runScheduleNow(id);
         if (!r.ok) return json(req, res, 'notFound' in r && r.notFound ? 404 : 400, { error: r.error });
         return json(req, res, 200, r);
       }

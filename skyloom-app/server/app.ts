@@ -31,7 +31,7 @@ export interface WebServerOptions {
 
 const MAX_BODY = 2 * 1024 * 1024;
 const COOKIE = 'sky_session';
-const MEDIA_TYPES: Record<string, string> = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
+const MEDIA_TYPES: Record<string, string> = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.mp3': 'audio/mpeg' };
 const ASSET_TYPES: Record<string, string> = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.map': 'application/json' };
 /** Brand files that the login page needs before anyone is signed in. They hold nothing private. */
 const PUBLIC_FILES: Record<string, string> = { '/favicon.svg': 'image/svg+xml', '/favicon.ico': 'image/x-icon', '/apple-touch-icon.png': 'image/png', '/logo-mark.svg': 'image/svg+xml' };
@@ -115,7 +115,9 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
   }
 
   async function serveMedia(req: IncomingMessage, res: ServerResponse, path: string, query: URLSearchParams): Promise<void> {
-    const m = /^\/media\/([^/]+)\/(videos|images)\/(\d{3}\.(?:mp4|webm|mov|jpg|png|webp))$/.exec(path);
+    // `audio` is the step-9 music bed (`audio/NNN.mp3`): same authed route as the
+    // clips, so the owner can fetch a track on web. Share links stay video/image only.
+    const m = /^\/media\/([^/]+)\/(videos|images|audio)\/(\d{3}\.(?:mp4|webm|mov|jpg|png|webp|mp3))$/.exec(path);
     if (!m || !RUN_ID.test(m[1]!)) return json(req, res, 404, { error: 'Không tìm thấy.' });
     const file = join(runsDir, m[1]!, m[2]!, m[3]!);
     let size: number;

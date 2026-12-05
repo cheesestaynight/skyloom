@@ -281,7 +281,7 @@ async function batchView(): Promise<HTMLElement> {
   });
   window.addEventListener('pagehide', off, { once: true });
 
-  /** Main quote (cheapest servable provider) plus one line per registered video provider: its price and audio assumption, or why it cannot serve this batch. */
+  /** Main quote (the provider the chosen strategy picks) plus one line per registered video provider: its price and audio assumption, or why it cannot serve this batch. */
   function showEstimate(r: EstimateResult): void {
     estimateBox.className = `estimate${r.ok ? '' : ' err'}`;
     estimateBox.replaceChildren(...estimateNodes(r, request()));

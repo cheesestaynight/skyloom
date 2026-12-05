@@ -95,7 +95,17 @@ async function batchView(): Promise<HTMLElement> {
   }
   const dur = h('input', { type: 'number', min: 1, max: 120, value: 8 });
   // A Veo provider is registered: warn that Veo only makes 4/6/8 s clips and never 1:1. The free number input stays; the server-side check remains the enforcer.
-  const hasVeo = (await api.listProviders()).some((p) => p.kind === 'fal-video' && !!p.preset && p.preset.startsWith('veo-3.1'));
+  const providers = await api.listProviders();
+  const hasVeo = providers.some((p) => p.kind === 'fal-video' && !!p.preset && p.preset.startsWith('veo-3.1'));
+  const providerSel = h('select', {}, h('option', { value: '' }, 'Tự động (theo chiến lược)'));
+  /** Options are the providers that can serve this batch's kind (video for video/chain, image for image); the selection survives a mode change when the provider still serves the new kind. */
+  const syncProviders = () => {
+    const m = (mode as HTMLSelectElement).value;
+    const kinds = m === 'image' ? ['fal-image', 'fal-nano-banana'] : ['fal-video', 'gemini-omni-video'];
+    const prev = (providerSel as HTMLSelectElement).value;
+    providerSel.replaceChildren(h('option', { value: '' }, 'Tự động (theo chiến lược)'), ...providers.filter((p) => kinds.includes(p.kind)).map((p) => h('option', { value: p.id }, p.label)));
+    (providerSel as HTMLSelectElement).value = [...(providerSel as HTMLSelectElement).options].some((o) => o.value === prev) ? prev : '';
+  };
   const durField = field('Độ dài (giây)', dur, hasVeo ? 'Veo chỉ làm clip 4/6/8 giây; tỉ lệ 1:1 không hỗ trợ' : undefined);
   const aspect = h('select', {}, ...['9:16', '16:9', '1:1'].map((a) => h('option', { value: a }, a)));
   const res = h('select', {}, h('option', { value: '720p' }, '720p'), h('option', { value: '1080p' }, '1080p'));
@@ -274,6 +284,7 @@ async function batchView(): Promise<HTMLElement> {
       durationSec: Number((dur as HTMLInputElement).value), aspect: (aspect as HTMLSelectElement).value as BatchRequest['aspect'],
       resolution: (res as HTMLSelectElement).value as BatchRequest['resolution'], expandWithText: (expand as HTMLInputElement).checked,
       budgetUsd: Number((budget as HTMLInputElement).value), strategy: (strategy as HTMLSelectElement).value as BatchRequest['strategy'],
+      ...((providerSel as HTMLSelectElement).value ? { provider: (providerSel as HTMLSelectElement).value } : {}),
       ...(image ? { imagesPerIdea: Math.min(10, Math.max(1, Number((count as HTMLInputElement).value) || 1)) } : {}),
       ...((image || chain) && refs.length ? { referenceImages: [...refs] } : {}),
       ...(m === 'video' && pendingFirstFrame ? { firstFrameRef: { runId: pendingFirstFrame.runId, file: pendingFirstFrame.file } } : {}),
@@ -332,7 +343,7 @@ async function batchView(): Promise<HTMLElement> {
     out.items.forEach((it, i) => {
       if (it.ok) {
         const audioNote = it.audioFile ? ` · nhạc: ${it.audioFile}` : it.audioError ? ` · nhạc lỗi: ${it.audioError}` : it.audioUrl ? ` · nhạc: ${it.audioUrl}` : '';
-        setStatus(i, `Xong · ${usdText(it.costMicro ?? 0)}`, 'ok', `${it.provider}${it.file ? ` · đã lưu ${it.file}` : it.downloadError ? ` · không tải được: ${it.downloadError}` : it.mediaUrl ? ` · ${it.mediaUrl}` : ''}${audioNote}`);
+        setStatus(i, `Xong · ${usdText(it.costMicro ?? 0)}`, 'ok', `${it.provider}${it.attempts?.length ? ` · đã thử ${it.attempts.map((a) => `${a.provider} (lỗi: ${a.error})`).join(', ')}` : ''}${it.file ? ` · đã lưu ${it.file}` : it.downloadError ? ` · không tải được: ${it.downloadError}` : it.mediaUrl ? ` · ${it.mediaUrl}` : ''}${audioNote}`);
       } else setStatus(i, 'Lỗi', 'bad', it.error);
     });
     const ok = out.items.filter((i) => i.ok).length;
@@ -346,6 +357,7 @@ async function batchView(): Promise<HTMLElement> {
       h('div', { class: 'grid mt12' },
         field('Tạo', mode), durField, field('Tỉ lệ', aspect), field('Độ nét', res),
         field('Ngân sách tối đa (USD)', budget, 'Dừng cứng khi chạm trần.'), field('Chọn nhà cung cấp', strategy),
+        field('Nhà cung cấp', providerSel, 'Chọn một nhà cung cấp cụ thể — lô chỉ chạy qua nhà cung cấp đó, lỗi thì dừng chứ không chuyển sang nhà khác. Để tự động thì chạy theo chiến lược.'),
         countField, refField, frameField),
       refNote,
       h('label', { class: 'check' }, expand, 'Dùng văn bản AI mở rộng mỗi ý tưởng thành mô tả cảnh quay trước'),
@@ -370,6 +382,7 @@ async function batchView(): Promise<HTMLElement> {
     for (const el of [audioRow, audioField]) el.toggleAttribute('hidden', image);
     frameField.toggleAttribute('hidden', m !== 'video' || !pendingFirstFrame);
     frameName.textContent = pendingFirstFrame ? pendingFirstFrame.file : '';
+    syncProviders();
   };
   mode.addEventListener('change', syncMode);
   syncMode();
@@ -394,6 +407,16 @@ async function chatView(): Promise<HTMLElement> {
   const resField = field('Độ nét', res);
   const budget = h('input', { type: 'number', min: 0, step: 0.5, value: 1 });
   const strategy = h('select', {}, h('option', { value: 'cheapest' }, 'Rẻ nhất trước'), h('option', { value: 'priority' }, 'Theo thứ tự nhà cung cấp'));
+  const chatProviders = await api.listProviders();
+  const providerSel = h('select', {}, h('option', { value: '' }, 'Tự động (theo chiến lược)'));
+  /** Same picker as the batch tab: only providers that can serve this draft's kind; the pin travels in draft.request. */
+  const syncProviders = () => {
+    const m = (mode as HTMLSelectElement).value;
+    const kinds = m === 'image' ? ['fal-image', 'fal-nano-banana'] : ['fal-video', 'gemini-omni-video'];
+    const prev = (providerSel as HTMLSelectElement).value;
+    providerSel.replaceChildren(h('option', { value: '' }, 'Tự động (theo chiến lược)'), ...chatProviders.filter((p) => kinds.includes(p.kind)).map((p) => h('option', { value: p.id }, p.label)));
+    (providerSel as HTMLSelectElement).value = [...(providerSel as HTMLSelectElement).options].some((o) => o.value === prev) ? prev : '';
+  };
   const expand = h('input', { type: 'checkbox' });
   const msg = h('div', { class: 'msg', 'aria-live': 'polite' });
   const logBox = h('div', {});
@@ -439,6 +462,7 @@ async function chatView(): Promise<HTMLElement> {
       aspect: (aspect as HTMLSelectElement).value as DraftRequest['aspect'], resolution: (res as HTMLSelectElement).value as DraftRequest['resolution'],
       expandWithText: (expand as HTMLInputElement).checked, budgetUsd: Number((budget as HTMLInputElement).value),
       strategy: (strategy as HTMLSelectElement).value as DraftRequest['strategy'],
+      ...((providerSel as HTMLSelectElement).value ? { provider: (providerSel as HTMLSelectElement).value } : {}),
     };
     (draftBtn as HTMLButtonElement).disabled = true;
     const r = await api.draftBatch(d);
@@ -455,6 +479,7 @@ async function chatView(): Promise<HTMLElement> {
   const syncMode = () => {
     const image = (mode as HTMLSelectElement).value === 'image';
     for (const el of [durField, resField]) el.toggleAttribute('hidden', image);
+    syncProviders();
   };
   mode.addEventListener('change', syncMode);
   syncMode();
@@ -466,7 +491,7 @@ async function chatView(): Promise<HTMLElement> {
       brief,
       h('div', { class: 'grid mt12' },
         field('Số ý tưởng', count, 'Từ 1 đến 100.'), field('Tạo', mode), durField, field('Tỉ lệ', aspect), resField,
-        field('Ngân sách tối đa (USD)', budget, 'Dừng cứng khi chạm trần.'), field('Chọn nhà cung cấp', strategy)),
+        field('Ngân sách tối đa (USD)', budget, 'Dừng cứng khi chạm trần.'), field('Chọn nhà cung cấp', strategy), field('Nhà cung cấp', providerSel, 'Chọn một nhà cung cấp cụ thể cho lô đã soạn — lô chỉ chạy qua nhà cung cấp đó.')),
       h('label', { class: 'check' }, expand, 'Mở rộng mỗi ý tưởng đã soạn thêm một lần nữa trước khi chạy (mặc định tắt: ý tưởng đã soạn là mô tả đầy đủ)'),
       h('div', { class: 'row' }, draftBtn), msg),
     draftBox);

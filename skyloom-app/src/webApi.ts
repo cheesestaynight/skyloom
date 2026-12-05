@@ -1,5 +1,5 @@
 import type { QueueEvent } from 'skyloom-core';
-import type { AppInfo, ApprovePendingResult, BatchOutcome, CreateScheduleResult, DeleteScheduleResult, DraftRequest, DraftResult, EnqueueResult, EstimateResult, HistoryEntry, PendingBatch, ProviderConfig, QueueJob, RecipeInfo, RejectPendingResult, RotateTokenResult, RunScheduleResult, Schedule, ScheduleInput, ScheduleUpdate, SkyloomApi, SpendStatus, UpdateScheduleResult } from './shared/api.ts';
+import type { AppInfo, ApprovePendingResult, BatchOutcome, CreateScheduleResult, DeleteScheduleResult, DraftRequest, DraftResult, EnqueueResult, EstimateResult, HistoryEntry, LibraryAsset, LibraryAssetPatch, LibraryQuery, PendingBatch, ProviderConfig, QueueJob, RecipeInfo, RejectPendingResult, RotateTokenResult, RunScheduleResult, Schedule, ScheduleInput, ScheduleUpdate, ShareLibraryAssetResult, SkyloomApi, SpendStatus, UpdateLibraryAssetResult, UpdateScheduleResult } from './shared/api.ts';
 
 /** The page talks to the Skyloom web server instead of Electron. The session cookie is HttpOnly, so this code never sees it. */
 export function createWebApi(): SkyloomApi {
@@ -67,6 +67,28 @@ export function createWebApi(): SkyloomApi {
     spend: () => get<SpendStatus>('/api/spend'),
     cancel: async () => { await post('/api/cancel', {}); },
     listHistory: () => get<HistoryEntry[]>('/api/history'),
+    listLibrary: async (query?: LibraryQuery) => {
+      const qs = new URLSearchParams();
+      if (query?.text) qs.set('text', query.text);
+      if (query?.folder) qs.set('folder', query.folder);
+      if (query?.tag) qs.set('tag', query.tag);
+      if (query?.kind) qs.set('kind', query.kind);
+      if (query?.provider) qs.set('provider', query.provider);
+      if (query?.source) qs.set('source', query.source);
+      const q = qs.toString();
+      // The server returns share paths; make them full links the owner can copy.
+      const assets = await get<LibraryAsset[]>(`/api/library${q ? `?${q}` : ''}`);
+      return assets.map((a) => (a.shareUrl ? { ...a, shareUrl: new URL(a.shareUrl, location.origin).href } : a));
+    },
+    updateLibraryAsset: async (runId: string, file: string, patch: LibraryAssetPatch) => {
+      const r = await post<UpdateLibraryAssetResult>('/api/library/asset', { runId, file, patch });
+      if (!r.ok || !r.asset.shareUrl) return r;
+      return { ok: true, asset: { ...r.asset, shareUrl: new URL(r.asset.shareUrl, location.origin).href } };
+    },
+    shareLibraryAsset: async (runId: string, file: string) => {
+      const r = await post<ShareLibraryAssetResult>('/api/library/share', { runId, file });
+      return r.ok ? { ok: true, shareUrl: new URL(r.shareUrl, location.origin).href } : r;
+    },
     openHistory: async () => {},
     logout: async () => { await fetch('/api/logout', { method: 'POST', credentials: 'same-origin', headers: { 'x-requested-with': 'skyloom' } }); location.replace('/login'); },
     mediaUrl: (runId, file) => `/media/${encodeURIComponent(runId)}/${file.split('/').map(encodeURIComponent).join('/')}`,

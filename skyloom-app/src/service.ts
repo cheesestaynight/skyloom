@@ -6,8 +6,11 @@ import { memoryPendingStore, newPendingId, PENDING_ID_RE } from './pendingStore.
 import type { PendingStore } from './pendingStore.ts';
 import { isSchedule, memoryScheduleStore, newScheduleId } from './scheduleStore.ts';
 import type { ScheduleStore } from './scheduleStore.ts';
+import { assetKey, buildLibrary, normalizeFolder, normalizeTags, searchLibrary, sharePath, validateAssetRef } from './library.ts';
+import { cleanAnnotations, memoryLibraryStore } from './libraryStore.ts';
+import type { LibraryAnnotation, LibraryStore } from './libraryStore.ts';
 import { FIRST_FRAME_FILE_RE, RUN_ID_RE } from './shared/api.ts';
-import type { ApprovePendingResult, BatchOutcome, BatchRequest, BreakdownRow, ChatDraft, CreatePendingResult, CreateScheduleResult, DeleteScheduleResult, DraftRequest, DraftResult, EnqueueResult, EstimateResult, FirstFrameRef, ItemOutcome, PendingBatch, ProviderConfig, ProviderInput, QueueJob, RecipeInfo, RejectPendingResult, RotateTokenResult, RunScheduleResult, Schedule, ScheduleInput, ScheduleUpdate, SpendStatus, UpdateScheduleResult } from './shared/api.ts';
+import type { ApprovePendingResult, BatchOutcome, BatchRequest, BreakdownRow, ChatDraft, CreatePendingResult, CreateScheduleResult, DeleteScheduleResult, DraftRequest, DraftResult, EnqueueResult, EstimateResult, FirstFrameRef, HistoryEntry, ItemOutcome, LibraryAsset, LibraryAssetPatch, LibraryQuery, PendingBatch, ProviderConfig, ProviderInput, QueueJob, RecipeInfo, RejectPendingResult, RotateTokenResult, RunScheduleResult, Schedule, ScheduleInput, ScheduleUpdate, ShareLibraryAssetResult, SpendStatus, UpdateLibraryAssetResult, UpdateScheduleResult } from './shared/api.ts';
 
 export interface KeyStore {
   get(id: string): Promise<string | undefined>;
@@ -39,6 +42,10 @@ export interface ServiceOptions {
   pending?: PendingStore;
   /** Durable schedules (step 7). In-memory when absent (demo mode, tests). */
   schedules?: ScheduleStore;
+  /** Durable Library annotations (step 8: tags/folders/share tokens). In-memory when absent (demo mode, tests). */
+  library?: LibraryStore;
+  /** Reads past batches for the Library (step 8): the web server and desktop pass listHistory over their runs folder; demo passes its in-memory history. Absent in tests that do not need the Library. */
+  historyReader?: () => Promise<HistoryEntry[]>;
   /** In-app scheduler tick, ms. Default 60_000; 0 disables the automatic tick (tests drive tickSchedules directly). */
   schedulerIntervalMs?: number;
   now?: () => number;
@@ -169,6 +176,8 @@ export class SkyloomService {
   #pending: PendingBatch[] = [];
   #scheduleStore: ScheduleStore;
   #schedules: Schedule[] = [];
+  #libraryStore: LibraryStore;
+  #library: Record<string, LibraryAnnotation> = {};
   /** The in-app scheduler timer (start() only); unref'd so a service never keeps a process alive on its own. */
   #schedulerTimer: ReturnType<typeof setInterval> | undefined;
   /** Serialises scheduler ticks: a slow fire never overlaps the next tick. */
@@ -184,6 +193,7 @@ export class SkyloomService {
     this.#ledger = new SpendLedger(o.ledger ?? memoryLedgerStore(), now);
     this.#pendingStore = o.pending ?? memoryPendingStore();
     this.#scheduleStore = o.schedules ?? memoryScheduleStore();
+    this.#libraryStore = o.library ?? memoryLibraryStore();
     this.#queue = new DurableBatchQueue({
       store: o.queue ?? memoryQueueStore(),
       ledger: this.#ledger,
@@ -201,6 +211,7 @@ export class SkyloomService {
         await this.#queue.start();
         await this.#loadPending();
         await this.#loadSchedules();
+        await this.#loadLibrary();
         this.#startScheduler();
       })();
       this.#started.catch(() => { this.#started = undefined; });
@@ -233,7 +244,8 @@ export class SkyloomService {
       && typeof p.recipeId === 'string' && typeof p.recipeName === 'string'
       && !!p.request && typeof p.request === 'object' && Array.isArray((p.request as { ideas?: unknown }).ideas)
       && !!p.estimate && typeof p.estimate === 'object' && (p.estimate as { ok?: unknown }).ok === true
-      && Number.isFinite(p.createdAt) && (p.source === 'webhook' || p.source === 'schedule'));
+      && Number.isFinite(p.createdAt) && (p.source === 'webhook' || p.source === 'schedule')
+      && ((p as PendingBatch).scheduleId === undefined || typeof (p as PendingBatch).scheduleId === 'string'));
   }
   async #savePending(): Promise<void> {
     await this.#pendingStore.save(this.#pending);
@@ -246,6 +258,80 @@ export class SkyloomService {
   }
   async #saveSchedules(): Promise<void> {
     await this.#scheduleStore.save(this.#schedules);
+  }
+
+  /** Load persisted Library annotations; a broken file starts empty rather than failing startup (same rule as the queue). */
+  async #loadLibrary(): Promise<void> {
+    const raw = await this.#libraryStore.load().catch(() => ({} as Record<string, LibraryAnnotation>));
+    this.#library = cleanAnnotations(raw);
+  }
+  async #saveLibrary(): Promise<void> {
+    await this.#libraryStore.save(this.#library);
+  }
+  /** Past batches for the Library; empty when no history reader is wired (tests that do not need it). */
+  async #history(): Promise<HistoryEntry[]> {
+    if (!this.#o.historyReader) return [];
+    try { return await this.#o.historyReader(); } catch { return []; }
+  }
+  /** The one Library asset for this reference, or undefined when the run/item is not in History. */
+  async #findAsset(runId: string, file: string): Promise<LibraryAsset | undefined> {
+    return buildLibrary(await this.#history(), this.#library).find((a) => a.runId === runId && a.file === file);
+  }
+
+  /** The Library (step 8): every saved asset with its prompt, provider, actual settled cost, source, tags and folder. */
+  async listLibrary(query?: LibraryQuery): Promise<LibraryAsset[]> {
+    await this.#ensureStarted();
+    return searchLibrary(buildLibrary(await this.#history(), this.#library), query);
+  }
+  /**
+   * Change one asset's tags and/or folder (`folder: null` clears it). The asset
+   * must exist in History; an entry left with no tags, folder or share token is
+   * removed rather than stored empty.
+   */
+  async updateLibraryAsset(runId: string, file: string, patch: LibraryAssetPatch): Promise<UpdateLibraryAssetResult> {
+    const bad = validateAssetRef(runId, file);
+    if (bad) return { ok: false, error: bad };
+    if (!patch || typeof patch !== 'object') return { ok: false, error: 'Thay đổi không hợp lệ.' };
+    await this.#ensureStarted();
+    const asset = await this.#findAsset(runId, file);
+    if (!asset) return { ok: false, error: 'Không tìm thấy tài sản trong Thư viện.', notFound: true };
+    const key = assetKey(runId, file);
+    const prev = this.#library[key];
+    const next: LibraryAnnotation = { tags: patch.tags !== undefined ? normalizeTags(patch.tags) : (prev?.tags ?? []) };
+    const folder = patch.folder !== undefined ? normalizeFolder(patch.folder) : prev?.folder;
+    if (folder) next.folder = folder;
+    if (prev?.shareToken) next.shareToken = prev.shareToken;
+    if (next.tags.length === 0 && !next.folder && !next.shareToken) delete this.#library[key];
+    else this.#library[key] = next;
+    await this.#saveLibrary();
+    const updated = await this.#findAsset(runId, file);
+    return { ok: true, asset: updated! };
+  }
+  /**
+   * Create (or return the existing) share link for one asset. The token is a
+   * 128-bit random value stored with the annotation; the public /share route
+   * serves exactly this asset to whoever holds it. The service returns the
+   * path — the web UI prefixes the page origin to make the full link.
+   */
+  async shareLibraryAsset(runId: string, file: string): Promise<ShareLibraryAssetResult> {
+    const bad = validateAssetRef(runId, file);
+    if (bad) return { ok: false, error: bad };
+    await this.#ensureStarted();
+    if (!(await this.#findAsset(runId, file))) return { ok: false, error: 'Không tìm thấy tài sản trong Thư viện.', notFound: true };
+    const key = assetKey(runId, file);
+    const prev = this.#library[key];
+    const token = prev?.shareToken ?? newWebhookToken();
+    this.#library[key] = { tags: prev?.tags ?? [], ...(prev?.folder ? { folder: prev.folder } : {}), shareToken: token };
+    await this.#saveLibrary();
+    return { ok: true, shareUrl: sharePath(runId, file, token) };
+  }
+  /** Constant-time check for the public /share route: the token, run and file must all match a stored annotation. No token is ever auto-generated here. */
+  async verifyShareToken(runId: string, file: string, token: string): Promise<boolean> {
+    if (validateAssetRef(runId, file) || !token) return false;
+    await this.#ensureStarted();
+    const stored = this.#library[assetKey(runId, file)]?.shareToken;
+    if (!stored) return false;
+    return safeEqualToken(token, stored);
   }
   /** Schedules as stored, newest last (creation order). Bodies are copied so callers cannot mutate the stored routine. */
   #copySchedule(s: Schedule): Schedule {
@@ -277,7 +363,7 @@ export class SkyloomService {
   async createPending(recipeId: string, body: unknown): Promise<CreatePendingResult> {
     return this.#createPending(recipeId, body, 'webhook');
   }
-  async #createPending(recipeId: string, body: unknown, source: PendingBatch['source']): Promise<CreatePendingResult> {
+  async #createPending(recipeId: string, body: unknown, source: PendingBatch['source'], scheduleId?: string): Promise<CreatePendingResult> {
     const recipe = getRecipe(recipeId);
     if (!recipe) return { ok: false, error: 'Không tìm thấy công thức.' };
     const mapped = mapRecipeInput(recipe, body);
@@ -289,6 +375,7 @@ export class SkyloomService {
     const pending: PendingBatch = {
       id: newPendingId(), recipeId: recipe.id, recipeName: recipe.name, request: p.req,
       estimate: p.estimate, createdAt: (this.#o.now ?? Date.now)(), source,
+      ...(scheduleId ? { scheduleId } : {}),
     };
     this.#pending.push(pending);
     await this.#savePending();
@@ -308,7 +395,8 @@ export class SkyloomService {
     await this.#ensureStarted();
     const p = this.#pending.find((x) => x.id === id);
     if (!p) return { ok: false, error: 'Không tìm thấy lô chờ duyệt.', notFound: true };
-    const enq = await this.enqueue(p.request);
+    // The run keeps its origin: a schedule routine's batch is `schedule:<id>`, a webhook trigger's is `recipe:<id>`.
+    const enq = await this.enqueue(p.request, undefined, p.scheduleId ? `schedule:${p.scheduleId}` : `recipe:${p.recipeId}`);
     if (!enq.ok) return { ok: false, error: enq.error };
     this.#pending = this.#pending.filter((x) => x.id !== id);
     await this.#savePending();
@@ -482,12 +570,12 @@ export class SkyloomService {
       const mapped = mapRecipeInput(recipe, s.body);
       if ('error' in mapped) throw new Error(mapped.error);
       if (s.autoRun) {
-        const enq = await this.enqueue(mapped.request);
+        const enq = await this.enqueue(mapped.request, undefined, `schedule:${s.id}`);
         if (!enq.ok) throw new Error(enq.error);
         s.lastResult = 'queued';
         s.lastJobId = enq.job.id;
       } else {
-        const created = await this.#createPending(recipe.id, s.body, 'schedule');
+        const created = await this.#createPending(recipe.id, s.body, 'schedule', s.id);
         if (!created.ok) throw new Error(created.error);
         s.lastResult = 'pending';
         s.lastPendingId = created.pending.id;
@@ -811,8 +899,8 @@ export class SkyloomService {
     }
   }
 
-  /** Enqueue a batch (validate + quote + approval-time cap check). It waits FIFO instead of failing when a batch is already running. */
-  async enqueue(r: BatchRequest, saveBytes?: (index: number, bytes: Uint8Array, mime: string) => Promise<string>): Promise<EnqueueResult> {
+  /** Enqueue a batch (validate + quote + approval-time cap check). It waits FIFO instead of failing when a batch is already running. `source` records the batch's origin for the Library; a manual batch is 'manual'. */
+  async enqueue(r: BatchRequest, saveBytes?: (index: number, bytes: Uint8Array, mime: string) => Promise<string>, source = 'manual'): Promise<EnqueueResult> {
     const p = await this.#prepare(r);
     if ('error' in p) return { ok: false, error: p.error };
     if (!p.estimate.ok) return { ok: false, error: p.estimate.error };
@@ -821,7 +909,7 @@ export class SkyloomService {
     const id = newJobId();
     if (saveBytes) this.#savers.set(id, saveBytes);
     try {
-      const { job, position } = await this.#queue.enqueue(p.req, p.estimate.total, id);
+      const { job, position } = await this.#queue.enqueue(p.req, p.estimate.total, id, source);
       return { ok: true, job, position };
     } catch (e) {
       this.#savers.delete(id);
@@ -830,8 +918,8 @@ export class SkyloomService {
   }
 
   /** Enqueue a batch and wait until it finishes (it may wait behind earlier batches). */
-  async run(r: BatchRequest, saveBytes?: (index: number, bytes: Uint8Array, mime: string) => Promise<string>): Promise<BatchOutcome | { error: string }> {
-    const enq = await this.enqueue(r, saveBytes);
+  async run(r: BatchRequest, saveBytes?: (index: number, bytes: Uint8Array, mime: string) => Promise<string>, source = 'manual'): Promise<BatchOutcome | { error: string }> {
+    const enq = await this.enqueue(r, saveBytes, source);
     if (!enq.ok) return { error: enq.error };
     try {
       const { job, result } = await this.#queue.waitFor(enq.job.id);

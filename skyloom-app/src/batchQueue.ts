@@ -80,7 +80,7 @@ export class DurableBatchQueue {
         // The batch was cut off mid-run: some items may already be saved in History. Fail it
         // explicitly instead of re-running it — a re-run would charge the finished items twice.
         j.status = 'failed';
-        j.error = 'Lô bị gián đoạn khi máy chủ khởi động lại — xem Lịch sử để biết các mục đã chạy xong.';
+        j.error = 'Lô bị gián đoạn khi máy chủ khởi động lại — xem Thư viện để biết các mục đã chạy xong.';
         j.finishedAt = now;
         changed = true;
       }
@@ -93,9 +93,9 @@ export class DurableBatchQueue {
     return this.#jobs.map((j) => ({ ...j, request: j.request }));
   }
 
-  async enqueue(request: BatchRequest, estimateMicro: number, id: string = newJobId()): Promise<{ job: QueueJob; position: number }> {
+  async enqueue(request: BatchRequest, estimateMicro: number, id: string = newJobId(), source?: string): Promise<{ job: QueueJob; position: number }> {
     const now = this.#o.now();
-    const job: QueueJob = { id, createdAt: now, status: 'queued', request, estimateMicro, spentMicro: 0 };
+    const job: QueueJob = { id, createdAt: now, status: 'queued', request, estimateMicro, spentMicro: 0, ...(source ? { source } : {}) };
     this.#jobs.push(job);
     await this.#save();
     this.#notify(job);

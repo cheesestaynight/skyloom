@@ -72,11 +72,11 @@ describe('runBatch for chain batches', () => {
 
   it('a still that arrives inline as bytes becomes a data-URI first frame', () => {
     const bytes = new TextEncoder().encode('fake-png');
-    expect(stillImageUrl({ provider: 'x', output: { media: { bytes, mime: 'image/png' } }, cost: 0, attempts: 1 })).toBe(
+    expect(stillImageUrl({ provider: 'x', output: { media: { bytes, mime: 'image/png' } }, cost: 0, attempts: 1, failedAttempts: [] })).toBe(
       `data:image/png;base64,${Buffer.from(bytes).toString('base64')}`,
     );
-    expect(stillImageUrl({ provider: 'x', output: { media: { url: 'https://cdn/x.png', mime: 'image/png' } }, cost: 0, attempts: 1 })).toBe('https://cdn/x.png');
-    expect(stillImageUrl({ provider: 'x', output: {}, cost: 0, attempts: 1 })).toBeUndefined();
+    expect(stillImageUrl({ provider: 'x', output: { media: { url: 'https://cdn/x.png', mime: 'image/png' } }, cost: 0, attempts: 1, failedAttempts: [] })).toBe('https://cdn/x.png');
+    expect(stillImageUrl({ provider: 'x', output: {}, cost: 0, attempts: 1, failedAttempts: [] })).toBeUndefined();
   });
 });
 

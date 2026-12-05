@@ -98,6 +98,62 @@ describe('JobQueue', () => {
     expect(waits.some((w) => w > 50_000)).toBe(true);
   });
 
+  it('records a failed first provider visibly when the fallback succeeds (FLUX-style)', async () => {
+    const a = mockProvider({ id: 'flux', kinds: ['video'], costPerCall: usd(0.0018), failFirst: 99, failWith: { retryable: false } });
+    const b = mockProvider({ id: 'nano', kinds: ['video'], costPerCall: usd(0.04) });
+    const { queue } = setup([a, b], usd(10), { strategy: 'cheapest' });
+    const r = await queue.run('j', video);
+    expect(r.provider).toBe('nano');
+    expect(r.attempts).toBe(2);
+    expect(r.failedAttempts).toEqual([{ provider: 'flux', attempt: 1, error: 'mock flux failure #1', retryable: false }]);
+  });
+
+  it('records no failed attempts when the first attempt succeeds', async () => {
+    const a = mockProvider({ id: 'a', kinds: ['video'], costPerCall: usd(0.5) });
+    const { queue } = setup([a]);
+    const r = await queue.run('j', video);
+    expect(r.provider).toBe('a');
+    expect(r.failedAttempts).toEqual([]);
+  });
+
+  it('a pinned provider is the only candidate tried, even when another is cheaper or first-registered', async () => {
+    const cheap = mockProvider({ id: 'cheap', kinds: ['video'], costPerCall: usd(0.1) });
+    const pinned = mockProvider({ id: 'pinned', kinds: ['video'], costPerCall: usd(2) });
+    const { queue } = setup([cheap, pinned], usd(10), { strategy: 'cheapest', provider: 'pinned' });
+    const r = await queue.run('j', video);
+    expect(r.provider).toBe('pinned');
+    expect(cheap.calls).toBe(0);
+    expect(pinned.calls).toBe(1);
+    expect(r.failedAttempts).toEqual([]);
+  });
+
+  it('a pinned provider that fails permanently fails the job naming it, billing nothing else', async () => {
+    const pinned = mockProvider({ id: 'pinned', kinds: ['video'], costPerCall: usd(2), failFirst: 99, failWith: { retryable: false } });
+    const other = mockProvider({ id: 'other', kinds: ['video'], costPerCall: usd(0.1) });
+    const { queue } = setup([pinned, other], usd(10), { strategy: 'cheapest', provider: 'pinned' });
+    const err = await queue.run('j', video).catch((e) => e);
+    expect(err).toBeInstanceOf(JobFailedError);
+    expect(err.message).toMatch(/pinned/);
+    expect((err as JobFailedError).attempts[0]?.provider).toBe('pinned');
+    expect(other.calls).toBe(0);
+  });
+
+  it('a pinned provider is ignored for calls it cannot serve, which still route by strategy', async () => {
+    const text = mockProvider({ id: 'txt', kinds: ['text'], costPerCall: usd(0.01) });
+    const pinned = mockProvider({ id: 'pinned', kinds: ['video'], costPerCall: usd(2) });
+    const { queue } = setup([text, pinned], usd(10), { strategy: 'cheapest', provider: 'pinned' });
+    const r = await queue.run('j', { kind: 'text', prompt: 'p' });
+    expect(r.provider).toBe('txt');
+    expect(pinned.calls).toBe(0);
+  });
+
+  it('an unknown pinned provider id fails before any call', async () => {
+    const a = mockProvider({ id: 'a', kinds: ['video'] });
+    const { queue } = setup([a], usd(10), { provider: 'ghost' });
+    await expect(queue.run('j', video)).rejects.toThrow(/ghost/);
+    expect(a.calls).toBe(0);
+  });
+
   it('aborts promptly when the signal fires', async () => {
     const a = mockProvider({ id: 'a', kinds: ['video'] });
     const { queue } = setup([a]);

@@ -49,6 +49,8 @@ export interface BatchRequest {
   expandWithText: boolean;
   budgetUsd: number;
   strategy: Strategy;
+  /** Pin the media leg to one provider id (no cross-provider fallback for that leg; a chain pins the video leg). Absent = route by strategy. */
+  provider?: string;
   /** Image batches only: images made per idea. Default 1, max 10. */
   imagesPerIdea?: number;
   /** Image batches and chain batches: reference images for image-to-image (public https URLs or base64 data URIs). */
@@ -77,6 +79,8 @@ export interface DraftRequest {
   expandWithText?: boolean;
   budgetUsd: number;
   strategy: Strategy;
+  /** Pin the media leg to one provider id (carried into the draft's request). Absent = route by strategy. */
+  provider?: string;
   /** Image batches only: images made per idea. Default 1, max 10. */
   imagesPerIdea?: number;
   /** Image batches and chain batches: reference images for image-to-image. */
@@ -103,6 +107,8 @@ export interface BreakdownRow {
 }
 
 export interface ItemOutcome { idea: string; ok: boolean; error?: string; provider?: string; costMicro?: number; prompt?: string; mediaUrl?: string;
+  /** Failed attempts before the winning provider (empty when the first attempt succeeded): the provider + fal's error of each, so a fallback is visible in batch.json instead of living only in the transient UI event. */
+  attempts?: { provider: string; error: string }[];
   /** Chain batches only: the still that was animated (a hosted URL, recorded in the manifest, not downloaded). */
   stillUrl?: string;
   /** Path of the saved video relative to the batch folder (desktop only). */
@@ -115,6 +121,8 @@ export interface BatchOutcome { items: ItemOutcome[]; spentMicro: number; cancel
 
 export interface HistoryItem {
   idea: string; ok: boolean; provider?: string; costMicro?: number; file?: string; error?: string;
+  /** Failed attempts before the winning provider (kept from batch.json when present; absent on batches saved before this fix, or when the first attempt succeeded with no failures recorded). */
+  attempts?: { provider: string; error: string }[];
   /** The full prompt the provider ran (step 8): recorded per item in batch.json, so the Library — and the MindFerry sync reading /api/history — can show what actually ran, not just the short idea. Absent on batches saved before step 8. */
   prompt?: string;
   /** Image or video, derived from the saved file's folder. Absent when there is no file. */

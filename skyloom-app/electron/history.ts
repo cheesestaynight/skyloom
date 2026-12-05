@@ -58,9 +58,17 @@ export async function listHistory(base: string, limit = 100): Promise<HistoryEnt
         const provider = text(o.provider, 100), file = text(o.file, 300), error = text(o.error) ?? text(o.downloadError), cost = num(o.costMicro);
         const prompt = text(o.prompt);
         const audioFile = text(o.audioFile, 300), audioUrl = text(o.audioUrl, 2000), audioCost = num(o.audioCostMicro), audioError = text(o.audioError);
+        // Failed attempts recorded in batch.json (this fix): [{provider, error}]; anything else is dropped.
+        const attempts = Array.isArray(o.attempts)
+          ? o.attempts.map((a) => {
+              const x = (a && typeof a === 'object' ? a : {}) as Record<string, unknown>;
+              const p = text(x.provider, 100), e = text(x.error);
+              return p && e ? { provider: p, error: e } : undefined;
+            }).filter((a): a is { provider: string; error: string } => a !== undefined)
+          : [];
         // Kind comes from the saved file's folder; a batch saved before step 8 has no prompt, and an item with no file has no kind.
         const kind = typeof file === 'string' && file.startsWith('images/') ? 'image' as const : typeof file === 'string' && file.startsWith('videos/') ? 'video' as const : undefined;
-        return { idea: text(o.idea) ?? '', ok: o.ok === true, ...(provider ? { provider } : {}), ...(cost !== undefined ? { costMicro: cost } : {}), ...(file ? { file } : {}), ...(error ? { error } : {}), ...(prompt ? { prompt } : {}), ...(kind ? { kind } : {}),
+        return { idea: text(o.idea) ?? '', ok: o.ok === true, ...(provider ? { provider } : {}), ...(cost !== undefined ? { costMicro: cost } : {}), ...(file ? { file } : {}), ...(error ? { error } : {}), ...(attempts.length ? { attempts } : {}), ...(prompt ? { prompt } : {}), ...(kind ? { kind } : {}),
           ...(audioFile ? { audioFile } : {}), ...(audioUrl ? { audioUrl } : {}), ...(audioCost !== undefined ? { audioCostMicro: audioCost } : {}), ...(audioError ? { audioError } : {}) };
       });
       out.push({ id, createdAt: runIdToDate(id), count: items.length, okCount: items.filter((i) => i.ok).length, spentMicro: num(j.outcome?.spentMicro) ?? 0, cancelled: j.outcome?.cancelled === true, ...(source ? { source } : {}), items });

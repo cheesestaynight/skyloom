@@ -1,4 +1,4 @@
-import { Budget, JobQueue, NoProviderError, Registry, SpendLedger, computeNextRunAt, draftIdeas, nextCronRun, estimateBatch, getRecipe, listRecipes, mapRecipeInput, memoryLedgerStore, mockProvider, parseCron, MAX_BRIEF_CHARS, MAX_DRAFT_COUNT, CHAIN_PROBE_IMAGE, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falLyria, falNanoBanana, falPreset, falVideo, imageCall, audioCall, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateFirstFrameImage, validateReferenceImages, LYRIA_3_PRO } from 'skyloom-core';
+import { Budget, JobQueue, NoProviderError, Registry, SpendLedger, computeNextRunAt, draftIdeas, nextCronRun, estimateBatch, getRecipe, listRecipes, mapRecipeInput, memoryLedgerStore, mockProvider, parseCron, MAX_BRIEF_CHARS, MAX_DRAFT_COUNT, CHAIN_PROBE_IMAGE, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falLyria, falNanoBanana, falPreset, falVideo, imageCall, audioCall, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateFirstFrameImage, validateReferenceImages, LYRIA_3_PRO, videoCall } from 'skyloom-core';
 import type { BatchSpec, Kind, LedgerStore, QueueEvent, SpendSummary, VideoCall } from 'skyloom-core';
 import { DurableBatchQueue, memoryQueueStore, newJobId } from './batchQueue.ts';
 import type { BatchRunner, QueueStore, RunnerResult } from './batchQueue.ts';
@@ -133,6 +133,7 @@ export function validateProvider(p: ProviderInput): string | undefined {
 export function validateDraft(d: DraftRequest): string | undefined {
   if (typeof d.brief !== 'string' || !d.brief.trim() || d.brief.length > MAX_BRIEF_CHARS) return 'Hãy nhập dàn ý, tối đa 2000 ký tự.';
   if (!Number.isInteger(d.count) || d.count < 1 || d.count > MAX_DRAFT_COUNT) return 'Số ý tưởng phải từ 1 đến 100.';
+  if (d.provider !== undefined && (typeof d.provider !== 'string' || !ID.test(d.provider))) return 'Mã nhà cung cấp đã chọn không hợp lệ.';
   if (!Number.isFinite(d.durationSec) || d.durationSec < 1 || d.durationSec > 120) return 'Độ dài clip phải từ 1 đến 120 giây.';
   if (!Number.isFinite(d.budgetUsd) || d.budgetUsd < 0 || d.budgetUsd > 100_000) return 'Ngân sách không hợp lệ.';
   if (d.mode === 'image' && d.imagesPerIdea !== undefined && (!Number.isInteger(d.imagesPerIdea) || d.imagesPerIdea < 1 || d.imagesPerIdea > 10)) return 'Số ảnh mỗi ý tưởng phải từ 1 đến 10.';
@@ -149,6 +150,7 @@ export function validateBatch(r: BatchRequest): string | undefined {
   if (r.ideas.some((i) => typeof i !== 'string' || i.length === 0 || i.length > 2000)) return 'Mỗi ý tưởng cần có chữ và không quá 2000 ký tự.';
   if (!Number.isFinite(r.durationSec) || r.durationSec < 1 || r.durationSec > 120) return 'Độ dài clip phải từ 1 đến 120 giây.';
   if (!Number.isFinite(r.budgetUsd) || r.budgetUsd < 0 || r.budgetUsd > 100_000) return 'Ngân sách không hợp lệ.';
+  if (r.provider !== undefined && (typeof r.provider !== 'string' || !ID.test(r.provider))) return 'Mã nhà cung cấp đã chọn không hợp lệ.';
   if (r.mode === 'image') {
     if (r.imagesPerIdea !== undefined && (!Number.isInteger(r.imagesPerIdea) || r.imagesPerIdea < 1 || r.imagesPerIdea > 10)) return 'Số ảnh mỗi ý tưởng phải từ 1 đến 10.';
     if (r.referenceImages !== undefined) {
@@ -736,6 +738,7 @@ export class SkyloomService {
     const chain = r.mode === 'chain';
     return {
       ideas: r.ideas, video: { durationSec: r.durationSec, aspect: r.aspect, resolution: r.resolution }, expandWithText: r.expandWithText,
+      ...(r.provider ? { provider: r.provider } : {}),
       ...(image ? { kind: 'image' as const, noun: 'ảnh', ...(r.imagesPerIdea !== undefined ? { imagesPerIdea: r.imagesPerIdea } : {}), ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}),
       ...(chain ? { kind: 'chain' as const, noun: 'cặp ảnh+video', ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}),
       ...(!image && !chain && r.firstFrameImage ? { firstFrameImage: r.firstFrameImage } : {}),
@@ -812,6 +815,18 @@ export class SkyloomService {
     return typeof audio === 'boolean' ? { audio } : undefined;
   }
 
+  /** Validate the pinned provider at quote time (exists + can serve + can price the media leg), so a bad pin fails before enqueue, not mid-batch. Returns the error to report, or undefined when the pin is fine (or absent). */
+  #pinProblem(registry: Registry, spec: BatchSpec): string | undefined {
+    if (!spec.provider) return undefined;
+    const pinned = registry.get(spec.provider);
+    if (!pinned) return `Không tìm thấy nhà cung cấp "${spec.provider}".`;
+    // The pin covers the media leg only: video for video/chain batches, image for image batches. A chain's still leg still follows the strategy.
+    const call = spec.kind === 'image' ? imageCall(spec, spec.ideas[0] ?? '') : spec.kind === 'chain' ? videoCall(spec, spec.ideas[0] ?? '', CHAIN_PROBE_IMAGE) : videoCall(spec, spec.ideas[0] ?? '');
+    if (!pinned.kinds.includes(call.kind)) return `Nhà cung cấp "${pinned.label}" không làm ${call.kind === 'image' ? 'ảnh' : 'video'}.`;
+    try { pinned.estimate(call); } catch (e) { return `Nhà cung cấp "${pinned.label}" không phục vụ được lô này: ${(e as Error).message}`; }
+    return undefined;
+  }
+
   /** Short Vietnamese reason a video provider cannot serve this batch, for the quote breakdown. */
   #unservableReason(cfg: ProviderConfig | undefined, spec: BatchSpec): string | undefined {
     if (!cfg || cfg.kind !== 'fal-video' || !cfg.preset) return undefined;
@@ -867,6 +882,8 @@ export class SkyloomService {
     try {
       const registry = await this.#registry();
       const spec = this.#spec(resolved.req);
+      const pinBad = this.#pinProblem(registry, spec);
+      if (pinBad) return { error: pinBad };
       // The quote prices the providers the chosen strategy picks, so it names the provider the run will use first.
       const e = estimateBatch(registry, spec, resolved.req.strategy);
       const estimate: EstimateResult = r.mode === 'image' ? { ok: true, ...e } : { ok: true, ...e, breakdown: await this.#breakdown(registry, spec, resolved.req.strategy) };
@@ -912,6 +929,7 @@ export class SkyloomService {
       const request: BatchRequest = {
         mode: d.mode ?? 'video', ideas, durationSec: d.durationSec, aspect: d.aspect, resolution: d.resolution,
         expandWithText: d.expandWithText ?? false, budgetUsd: d.budgetUsd, strategy: d.strategy,
+        ...(d.provider ? { provider: d.provider } : {}),
         ...(d.mode === 'image' && d.imagesPerIdea !== undefined ? { imagesPerIdea: d.imagesPerIdea } : {}),
         ...((d.mode === 'image' || d.mode === 'chain') && d.referenceImages?.length ? { referenceImages: d.referenceImages } : {}),
       };
@@ -974,7 +992,7 @@ export class SkyloomService {
     if (bad2) return { error: bad2 };
     const registry = await this.#registry();
     const budget = new Budget(usd(r.budgetUsd));
-    const queue = new JobQueue({ registry, budget, strategy: r.strategy, concurrency: 3, retry: { baseMs: this.#o.retryBaseMs ?? 1000 } });
+    const queue = new JobQueue({ registry, budget, strategy: r.strategy, ...(resolved.req.provider ? { provider: resolved.req.provider } : {}), concurrency: 3, retry: { baseMs: this.#o.retryBaseMs ?? 1000 } });
     if (this.#o.onEvent) queue.on(this.#o.onEvent);
     if (opts?.jobId) {
       const jobId = opts.jobId;
@@ -999,7 +1017,9 @@ export class SkyloomService {
         items: await Promise.all(items.map(async (i, n): Promise<ItemOutcome> => {
           if (!i.ok) return { idea: i.idea, ok: false, error: i.error };
           const media = i.video.output.media;
-          const base: ItemOutcome = { idea: i.idea, ok: true, provider: i.video.provider, costMicro: i.video.cost, prompt: i.prompt, ...(media?.url ? { mediaUrl: media.url } : {}), ...(i.image?.output.media?.url ? { stillUrl: i.image.output.media.url } : {}),
+          // The failed attempts are recorded on the outcome (empty when the first attempt succeeded),
+          // so batch.json shows a fallback instead of only the final provider.
+          const base: ItemOutcome = { idea: i.idea, ok: true, provider: i.video.provider, costMicro: i.video.cost, prompt: i.prompt, attempts: i.video.failedAttempts.map((a) => ({ provider: a.provider, error: a.error })), ...(media?.url ? { mediaUrl: media.url } : {}), ...(i.image?.output.media?.url ? { stillUrl: i.image.output.media.url } : {}),
             // The music leg (step 9): a hosted track URL rides along; a track that
             // arrived inline as bytes has no saver here, so it is recorded as an
             // audio failure instead of silently dropping the track (fal returns a URL).

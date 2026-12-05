@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Budget, JobQueue, Registry, estimateBatch, mockProvider, pollUntilDone, runBatch, usd } from '../src/index.ts';
+import { Budget, JobQueue, NoProviderError, Registry, estimateBatch, falImage, falNanoBanana, falVideo, mockProvider, pollUntilDone, runBatch, usd } from '../src/index.ts';
 
 const spec = { ideas: ['sóng biển', 'núi', 'phố cổ'], video: { durationSec: 8, aspect: '9:16', resolution: '720p' } } as const;
 
@@ -115,6 +115,63 @@ describe('missing text provider means no expansion, not a failed batch', () => {
     expect(r.items).toHaveLength(1);
     expect(r.items[0]!.ok).toBe(false);
     expect(r.spent).toBe(usd(0));
+  });
+});
+
+describe('pinned provider (fix round 2)', () => {
+  const veoSpec = { ideas: ['mèo'], video: { durationSec: 8, aspect: '9:16', resolution: '1080p' } } as const;
+  const veoAudio = () => falVideo({ id: 'veo-audio', label: 'Veo Lite', apiKey: 'k', model: 'fal-ai/veo3.1/lite', preset: 'veo-3.1-lite', baseUrl: 'http://127.0.0.1:1', pollIntervalMs: 1, sleep: async () => {} });
+  const veoSilent = () => falVideo({ id: 'veo-silent', label: 'Veo Lite (không tiếng)', apiKey: 'k', model: 'fal-ai/veo3.1/lite', preset: 'veo-3.1-lite', baseUrl: 'http://127.0.0.1:1', extraInput: { generate_audio: false }, pollIntervalMs: 1, sleep: async () => {} });
+  const cheapKling = () => falVideo({ id: 'kling', label: 'Kling', apiKey: 'k', model: 'fal-ai/kling-video/v3/standard/text-to-video', preset: 'kling-v3-standard', baseUrl: 'http://127.0.0.1:1', usdPerSecond: 0.01, pollIntervalMs: 1, sleep: async () => {} });
+  const veoRegistry = () => new Registry().register(veoAudio()).register(veoSilent()).register(cheapKling());
+
+  it('audio selection quotes $0.64 pinned to Veo Lite audio, $0.40 pinned to the silent entry', () => {
+    expect(estimateBatch(veoRegistry(), { ...veoSpec, provider: 'veo-audio' }).total).toBe(usd(0.64));
+    expect(estimateBatch(veoRegistry(), { ...veoSpec, provider: 'veo-silent' }).total).toBe(usd(0.40));
+  });
+
+  it('unpinned cheapest still quotes the cheapest provider, not the pinned one', () => {
+    expect(estimateBatch(veoRegistry(), veoSpec).total).toBe(usd(0.08)); // Kling at $0.01/s
+  });
+
+  it('an unknown pinned id throws NoProviderError instead of falling through to the cheapest', () => {
+    expect(() => estimateBatch(veoRegistry(), { ...veoSpec, provider: 'ghost' })).toThrow(NoProviderError);
+  });
+
+  it('a pinned provider that cannot serve the call throws instead of falling through', () => {
+    // Veo only makes 4/6/8 s clips: a 5 s batch pinned to Veo must fail, not quote Kling.
+    expect(() => estimateBatch(veoRegistry(), { ...veoSpec, video: { durationSec: 5, aspect: '9:16', resolution: '1080p' }, provider: 'veo-audio' })).toThrow(NoProviderError);
+  });
+
+  it('Pro is selectable: an image batch pinned to Pro quotes $0.15 even though FLUX and classic are cheaper', () => {
+    const reg = new Registry()
+      .register(falImage({ id: 'flux', label: 'FLUX', apiKey: 'k', baseUrl: 'http://127.0.0.1:1' }))
+      .register(falNanoBanana({ id: 'classic', label: 'Classic', apiKey: 'k', model: 'fal-ai/nano-banana', baseUrl: 'http://127.0.0.1:1' }))
+      .register(falNanoBanana({ id: 'pro', label: 'Pro', apiKey: 'k', model: 'fal-ai/nano-banana-pro', baseUrl: 'http://127.0.0.1:1' }));
+    const spec = { ideas: ['mèo'], video: { durationSec: 8, aspect: '9:16', resolution: '720p' }, kind: 'image', provider: 'pro' } as const;
+    expect(estimateBatch(reg, spec).total).toBe(usd(0.15));
+    expect(estimateBatch(reg, { ...spec, provider: undefined }).total).toBe(1769); // unpinned cheapest is FLUX: 576×1024 px × $0.003/MP
+  });
+
+  it('a pinned image run bills the pinned provider, not the cheapest', async () => {
+    const reg = new Registry()
+      .register(mockProvider({ id: 'flux', kinds: ['image'], costPerCall: usd(0.0018) }))
+      .register(mockProvider({ id: 'classic', kinds: ['image'], costPerCall: usd(0.0398) }))
+      .register(mockProvider({ id: 'pro', kinds: ['image'], costPerCall: usd(0.15) }));
+    const queue = new JobQueue({ registry: reg, budget: new Budget(usd(10)), strategy: 'cheapest', provider: 'pro', sleep: async () => {} });
+    const r = await runBatch(queue, { ideas: ['mèo'], video: { durationSec: 8, aspect: '9:16', resolution: '720p' }, kind: 'image', provider: 'pro' });
+    expect(r.items[0]).toMatchObject({ ok: true, video: { provider: 'pro' } });
+    expect(r.spent).toBe(usd(0.15));
+  });
+
+  it('a chain pins the video leg only: the still still follows the strategy', () => {
+    const reg = new Registry()
+      .register(mockProvider({ id: 'img-cheap', kinds: ['image'], costPerCall: usd(0.01) }))
+      .register(mockProvider({ id: 'img-pricey', kinds: ['image'], costPerCall: usd(0.04) }))
+      .register(mockProvider({ id: 'veo', kinds: ['video'], costPerCall: usd(0.64) }))
+      .register(mockProvider({ id: 'kling', kinds: ['video'], costPerCall: usd(0.08) }));
+    const e = estimateBatch(reg, { ideas: ['mèo'], video: { durationSec: 8, aspect: '9:16', resolution: '1080p' }, kind: 'chain', provider: 'veo' });
+    expect(e.perItem).toBe(usd(0.65)); // cheapest still $0.01 + pinned video $0.64
   });
 });
 

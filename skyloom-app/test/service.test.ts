@@ -1109,3 +1109,104 @@ describe('audio add-on: Lyria music bed (step 9)', () => {
     } finally { await close(); }
   });
 });
+describe('pinned provider + recorded fallbacks (fix round 2)', () => {
+  const nano = (over: Partial<ProviderInput> = {}): ProviderInput => ({ id: 'fal-nb', label: 'nano', kind: 'fal-nano-banana', baseUrl: '', model: '', apiKey: 'fal-secret', ...over });
+  const flux = (over: Partial<ProviderInput> = {}): ProviderInput => ({ id: 'fal-flux', label: 'flux', kind: 'fal-image', baseUrl: '', model: '', apiKey: 'fal-secret', ...over });
+  let closes: Array<() => Promise<void>> = [];
+  afterEach(async () => { for (const c of closes) await c(); closes = []; });
+
+  /** A fake fal queue: POST submits, GET /status completes, GET result returns the media. `failUrls` (substring match) get a 400 instead. */
+  async function fakeFal(failUrls: string[] = [], result: unknown = { video: { url: 'https://cdn.example/v.mp4' } }) {
+    const posts: string[] = [];
+    let origin = '';
+    const server = createServer((rq, rs) => {
+      let raw = '';
+      rq.on('data', (d) => (raw += d));
+      rq.on('end', () => {
+        rs.setHeader('content-type', 'application/json');
+        if (rq.method === 'POST') {
+          posts.push(rq.url!);
+          if (failUrls.some((u) => rq.url!.includes(u))) { rs.writeHead(400); rs.end(JSON.stringify({ detail: 'fal rejected this model' })); return; }
+          rs.end(JSON.stringify({ request_id: 'r', status_url: `${origin}/m/requests/r/status`, response_url: `${origin}/m/requests/r/response` }));
+        } else if (rq.url!.endsWith('/status')) rs.end(JSON.stringify({ status: 'COMPLETED' }));
+        else rs.end(JSON.stringify(result));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    closes.push(() => new Promise((r) => server.close(() => r())));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    return { origin, posts };
+  }
+
+  it('estimate with provider pro quotes $0.15; an unknown id or a wrong-kind pin fails instead of falling through', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config });
+    await s.saveProvider(flux());
+    await s.saveProvider(nano());
+    await s.saveProvider(nano({ id: 'pro', label: 'Pro', model: 'fal-ai/nano-banana-pro' }));
+    const img = req({ mode: 'image', ideas: ['mèo'], aspect: '1:1', provider: 'pro' });
+    expect(await s.estimate(img)).toMatchObject({ ok: true, total: 150_000 });
+    expect(await s.estimate(req({ mode: 'image', ideas: ['mèo'], aspect: '1:1', provider: 'ghost' }))).toMatchObject({ ok: false });
+    // Pro is an image provider: pinning it to a video batch must fail, not quote a video provider.
+    expect(await s.estimate(req({ ideas: ['mèo'], provider: 'pro' }))).toMatchObject({ ok: false });
+    expect(validateBatch(req({ provider: 'Bad Id' }))).toMatch(/không hợp lệ/);
+    expect(validateBatch(req({ provider: 'pro' }))).toBeUndefined();
+  });
+
+  it('a pinned Veo-audio run bills Veo $0.64 and the outcome carries attempts: []', async () => {
+    const { origin, posts } = await fakeFal();
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, retryBaseMs: 1, pollIntervalMs: 1 });
+    // Kling is deliberately cheaper ($0.01/s) than Veo audio ($0.08/s): cheapest-first would bill Kling.
+    await s.saveProvider({ id: 'kling', label: 'Kling', kind: 'fal-video', baseUrl: origin, model: 'fal-ai/kling-video/v3/standard/text-to-video', preset: 'kling-v3-standard', usdPerSecond: 0.01, apiKey: 'fal-secret' });
+    await s.saveProvider({ id: 'veo-audio', label: 'Veo Lite', kind: 'fal-video', baseUrl: origin, model: 'fal-ai/veo3.1/lite', preset: 'veo-3.1-lite', apiKey: 'fal-secret' });
+    const r = req({ ideas: ['núi'], durationSec: 8, resolution: '1080p', provider: 'veo-audio' });
+    expect(await s.estimate(r)).toMatchObject({ ok: true, total: 640_000 });
+    const out = await s.run(r);
+    if ('error' in out) throw new Error(out.error);
+    expect(out.items[0]).toMatchObject({ ok: true, provider: 'veo-audio', attempts: [] });
+    expect(out.spentMicro).toBe(640_000);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toContain('veo3.1/lite');
+  });
+
+  it('a pinned failing provider fails the item and bills nothing else', async () => {
+    const good = await fakeFal();
+    const bad = await fakeFal(['veo3.1/lite']);
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, retryBaseMs: 1, pollIntervalMs: 1 });
+    await s.saveProvider({ id: 'kling', label: 'Kling', kind: 'fal-video', baseUrl: good.origin, model: 'fal-ai/kling-video/v3/standard/text-to-video', preset: 'kling-v3-standard', usdPerSecond: 0.01, apiKey: 'fal-secret' });
+    await s.saveProvider({ id: 'veo-audio', label: 'Veo Lite', kind: 'fal-video', baseUrl: bad.origin, model: 'fal-ai/veo3.1/lite', preset: 'veo-3.1-lite', apiKey: 'fal-secret' });
+    const out = await s.run(req({ ideas: ['núi'], durationSec: 8, resolution: '1080p', provider: 'veo-audio' }));
+    if ('error' in out) throw new Error(out.error);
+    expect(out.items).toHaveLength(1);
+    expect(out.items[0]!.ok).toBe(false);
+    expect(out.items[0]!.error).toMatch(/veo-audio/);
+    expect(out.spentMicro).toBe(0);
+    expect(good.posts).toHaveLength(0); // the cheap fallback was never tried
+  });
+
+  it('an unpinned run records the failed FLUX attempt visibly and bills the fallback', async () => {
+    const { origin } = await fakeFal(['flux'], { images: [{ url: 'https://cdn.example/nb.png', content_type: 'image/png' }] });
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, retryBaseMs: 1, pollIntervalMs: 1 });
+    await s.saveProvider(flux({ baseUrl: origin }));
+    await s.saveProvider(nano({ baseUrl: origin }));
+    const out = await s.run(req({ mode: 'image', ideas: ['mèo'], aspect: '1:1' }));
+    if ('error' in out) throw new Error(out.error);
+    expect(out.items[0]).toMatchObject({ ok: true, provider: 'fal-nb', mediaUrl: 'https://cdn.example/nb.png' });
+    expect(out.items[0]!.attempts).toHaveLength(1);
+    expect(out.items[0]!.attempts![0]!.provider).toBe('fal-flux');
+    expect(out.items[0]!.attempts![0]!.error).toMatch(/HTTP 400/);
+    expect(out.spentMicro).toBe(39_800); // only the Nano Banana fallback is billed
+  });
+
+  it('a chat draft carries the pin into its request', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, demo: true, demoDelayMs: 1, retryBaseMs: 1 });
+    const d = await s.draftBatch({ brief: 'mèo', count: 1, mode: 'image', durationSec: 8, aspect: '1:1', resolution: '720p', budgetUsd: 10, strategy: 'cheapest', provider: 'demo-video' });
+    if (!d.ok) throw new Error(d.error);
+    expect(d.draft.request.provider).toBe('demo-video');
+    expect(d.draft.estimate.ok).toBe(true);
+  });
+});

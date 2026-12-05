@@ -15,6 +15,8 @@ export { draftIdeas, parseDraftIdeas, MAX_BRIEF_CHARS, MAX_DRAFT_COUNT } from '.
 export type { DraftKind } from './draft.ts';
 export { listRecipes, getRecipe, mapRecipeInput, validateRecipe, PRODUCT_ANGLES } from './recipes.ts';
 export type { Recipe, RecipeField, RecipeDefaults, RecipeKind, RecipeBatchRequest } from './recipes.ts';
+export { parseCron, validateCron, cronMatches, nextCronRun, computeNextRunAt } from './cron.ts';
+export type { CronSchedule } from './cron.ts';
 export { openAiCompatText } from './providers/openaiCompat.ts';
 export type { OpenAiCompatConfig } from './providers/openaiCompat.ts';
 export { mockProvider } from './providers/mock.ts';

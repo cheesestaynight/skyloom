@@ -31,7 +31,7 @@ export function createDemoApi(): SkyloomApi {
         // share link in demo, and "first frame" reports that plainly.
         const subdir = r.mode === 'image' ? 'images' : 'videos';
         const ext = r.mode === 'image' ? 'png' : 'mp4';
-        const items = out.items.map((i, n) => ({ idea: i.idea, ok: i.ok, ...(i.provider ? { provider: i.provider } : {}), ...(i.costMicro !== undefined ? { costMicro: i.costMicro } : {}), ...(i.error ? { error: i.error } : {}), ...(i.prompt ? { prompt: i.prompt } : {}), ...(i.ok ? { file: `${subdir}/${String(n + 1).padStart(3, '0')}.${ext}` } : {}) }));
+        const items = out.items.map((i, n) => ({ idea: i.idea, ok: i.ok, ...(i.provider ? { provider: i.provider } : {}), ...(i.costMicro !== undefined ? { costMicro: i.costMicro } : {}), ...(i.error ? { error: i.error } : {}), ...(i.prompt ? { prompt: i.prompt } : {}), ...(i.audioUrl ? { audioUrl: i.audioUrl } : {}), ...(i.audioCostMicro !== undefined ? { audioCostMicro: i.audioCostMicro } : {}), ...(i.audioError ? { audioError: i.audioError } : {}), ...(i.ok ? { file: `${subdir}/${String(n + 1).padStart(3, '0')}.${ext}` } : {}) }));
         const id = newDemoRunId();
         const now = new Date().toISOString();
         history.unshift({ id, createdAt: now, count: items.length, okCount: items.filter((i) => i.ok).length, spentMicro: out.spentMicro, cancelled: out.cancelled, source: 'manual', items });

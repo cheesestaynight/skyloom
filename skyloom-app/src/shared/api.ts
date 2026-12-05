@@ -4,7 +4,7 @@ import type { Aspect, QueueEvent, SpendSummary, Strategy } from 'skyloom-core';
 export interface ProviderConfig {
   id: string;
   label: string;
-  kind: 'openai-compat-text' | 'fal-video' | 'gemini-omni-video' | 'fal-image' | 'fal-nano-banana';
+  kind: 'openai-compat-text' | 'fal-video' | 'gemini-omni-video' | 'fal-image' | 'fal-nano-banana' | 'fal-lyria';
   /** For fal-video, empty means the default https://queue.fal.run. */
   baseUrl: string;
   model: string;
@@ -17,6 +17,8 @@ export interface ProviderConfig {
   usdPerMegapixel?: number;
   /** fal-nano-banana: USD per image. Optional only for the listed models (classic $0.0398, Pro $0.15). */
   usdPerImage?: number;
+  /** fal-lyria: USD per music track. Optional only for the listed model (Lyria 3 Pro $0.08). */
+  usdPerAudio?: number;
   /** gemini-omni-video: seconds billed per clip when the model makes fixed-length clips. */
   fixedSeconds?: number;
   /** fal-video: built-in model preset id (request shape and allowed durations). Empty = generic shape. */
@@ -55,8 +57,13 @@ export interface BatchRequest {
   firstFrameImage?: string;
   /** Video batches only: a saved Library image to use as the first frame (resolved server-side). Mutually exclusive with `firstFrameImage`. */
   firstFrameRef?: FirstFrameRef;
+  /**
+   * Optional music bed (step 9): one Lyria track per idea, same brief for every
+   * item, $0.08/track flat. Off when absent. Video and chain batches only.
+   */
+  audio?: { prompt: string };
 }
-export type EstimateResult = { ok: true; perItem: number; total: number; text: string; breakdown?: BreakdownRow[] } | { ok: false; error: string };
+export type EstimateResult = { ok: true; perItem: number; total: number; text: string; /** Own line for the audio leg, when the batch has one (perItem/total already include it). */ audio?: { perItem: number; total: number; text: string }; breakdown?: BreakdownRow[] } | { ok: false; error: string };
 
 /** A chat-composer request: a brief for the LLM to draft into batch ideas. `mode`/`durationSec`/… are the batch the draft will become; `count` is how many ideas to draft (1–100). */
 export interface DraftRequest {
@@ -99,7 +106,11 @@ export interface ItemOutcome { idea: string; ok: boolean; error?: string; provid
   /** Chain batches only: the still that was animated (a hosted URL, recorded in the manifest, not downloaded). */
   stillUrl?: string;
   /** Path of the saved video relative to the batch folder (desktop only). */
-  file?: string; downloadError?: string }
+  file?: string; downloadError?: string;
+  /** Music bed (step 9): the track's hosted URL, its settled cost, and the path of the saved MP3 relative to the batch folder (`audio/NNN.mp3`). */
+  audioUrl?: string; audioCostMicro?: number; audioFile?: string;
+  /** Why the music leg failed. The item still counts as a success — audio is an add-on, not a blocker. */
+  audioError?: string }
 export interface BatchOutcome { items: ItemOutcome[]; spentMicro: number; cancelled: boolean; outputDir?: string }
 
 export interface HistoryItem {
@@ -108,6 +119,8 @@ export interface HistoryItem {
   prompt?: string;
   /** Image or video, derived from the saved file's folder. Absent when there is no file. */
   kind?: 'image' | 'video';
+  /** Music bed (step 9): the saved MP3's path, its hosted URL, settled cost, and failure reason when the track failed (the item itself still succeeded). */
+  audioFile?: string; audioUrl?: string; audioCostMicro?: number; audioError?: string;
 }
 /** A past batch, read back from its batch.json. `id` is the folder name. */
 export interface HistoryEntry {

@@ -3,11 +3,13 @@ export type MicroUsd = number;
 export const usd = (dollars: number): MicroUsd => Math.round(dollars * 1_000_000);
 export const formatUsd = (m: MicroUsd): string => `$${(m / 1_000_000).toFixed(m < 10_000 ? 4 : 2)}`;
 
-export type Kind = 'text' | 'image' | 'video';
+export type Kind = 'text' | 'image' | 'video' | 'audio';
 export type Aspect = '9:16' | '16:9' | '1:1';
 
 export interface TextCall { kind: 'text'; prompt: string; system?: string; maxTokens?: number }
 export interface ImageCall { kind: 'image'; prompt: string; width?: number; height?: number; /** Reference images for image-to-image (public https URLs or base64 data URIs). */ imageUrls?: string[] }
+/** A music track (Lyria): one flat-priced track per call. The model decides the track's length — there is no duration to ask for. */
+export interface AudioCall { kind: 'audio'; prompt: string }
 export interface VideoCall {
   kind: 'video';
   prompt: string;
@@ -17,7 +19,7 @@ export interface VideoCall {
   /** Optional first frame (image-to-video): a public https URL, or a base64 data URI — fal accepts both for file inputs. */
   imageUrl?: string;
 }
-export type Call = TextCall | ImageCall | VideoCall;
+export type Call = TextCall | ImageCall | VideoCall | AudioCall;
 
 export interface Media { url?: string; bytes?: Uint8Array; mime: string }
 export interface Output { text?: string; media?: Media; inputTokens?: number; outputTokens?: number }

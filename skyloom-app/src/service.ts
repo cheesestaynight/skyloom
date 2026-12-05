@@ -1,4 +1,4 @@
-import { Budget, JobQueue, NoProviderError, Registry, SpendLedger, computeNextRunAt, draftIdeas, nextCronRun, estimateBatch, getRecipe, listRecipes, mapRecipeInput, memoryLedgerStore, mockProvider, parseCron, MAX_BRIEF_CHARS, MAX_DRAFT_COUNT, CHAIN_PROBE_IMAGE, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falNanoBanana, falPreset, falVideo, imageCall, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateFirstFrameImage, validateReferenceImages } from 'skyloom-core';
+import { Budget, JobQueue, NoProviderError, Registry, SpendLedger, computeNextRunAt, draftIdeas, nextCronRun, estimateBatch, getRecipe, listRecipes, mapRecipeInput, memoryLedgerStore, mockProvider, parseCron, MAX_BRIEF_CHARS, MAX_DRAFT_COUNT, CHAIN_PROBE_IMAGE, FAL_PRESETS, FLUX_SCHNELL, NANO_BANANA, NANO_BANANA_PRO, falImage, falLyria, falNanoBanana, falPreset, falVideo, imageCall, audioCall, presetCanPrice, presetDurationText, presetUsdPerSecond, geminiOmniVideo, openAiCompatText, runBatch, usd, validateFirstFrameImage, validateReferenceImages, LYRIA_3_PRO } from 'skyloom-core';
 import type { BatchSpec, Kind, LedgerStore, QueueEvent, SpendSummary, VideoCall } from 'skyloom-core';
 import { DurableBatchQueue, memoryQueueStore, newJobId } from './batchQueue.ts';
 import type { BatchRunner, QueueStore, RunnerResult } from './batchQueue.ts';
@@ -59,6 +59,7 @@ const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const FAL_DEFAULT_URL = 'https://queue.fal.run';
 export const FAL_IMAGE_DEFAULT_MODEL = FLUX_SCHNELL.model;
 export const FAL_NANO_BANANA_DEFAULT_MODEL = NANO_BANANA.model;
+export const FAL_LYRIA_DEFAULT_MODEL = LYRIA_3_PRO.model;
 export const OMNI_DEFAULT_URL = 'https://generativelanguage.googleapis.com';
 export const OMNI_DEFAULT_MODEL = 'gemini-omni-1.2-flash';
 
@@ -82,19 +83,20 @@ export function safeEqualToken(a: string, b: string): boolean {
 export function validateProvider(p: ProviderInput): string | undefined {
   if (!ID.test(p.id)) return 'Mã nhà cung cấp chỉ gồm chữ thường, số và dấu gạch ngang (tối đa 40 ký tự).';
   if (!p.label.trim()) return 'Cần đặt tên hiển thị.';
-  if (!p.model.trim() && p.kind !== 'gemini-omni-video' && p.kind !== 'fal-image' && p.kind !== 'fal-nano-banana') return 'Cần nhập tên model.';
+  if (!p.model.trim() && p.kind !== 'gemini-omni-video' && p.kind !== 'fal-image' && p.kind !== 'fal-nano-banana' && p.kind !== 'fal-lyria') return 'Cần nhập tên model.';
   if (!p.apiKey.trim()) return 'Cần nhập khoá API.';
-  if (p.kind !== 'openai-compat-text' && p.kind !== 'fal-video' && p.kind !== 'gemini-omni-video' && p.kind !== 'fal-image' && p.kind !== 'fal-nano-banana') return 'Loại nhà cung cấp không hợp lệ.';
+  if (p.kind !== 'openai-compat-text' && p.kind !== 'fal-video' && p.kind !== 'gemini-omni-video' && p.kind !== 'fal-image' && p.kind !== 'fal-nano-banana' && p.kind !== 'fal-lyria') return 'Loại nhà cung cấp không hợp lệ.';
   const fal = p.kind === 'fal-video';
   const omni = p.kind === 'gemini-omni-video';
   const image = p.kind === 'fal-image';
   const nano = p.kind === 'fal-nano-banana';
+  const lyria = p.kind === 'fal-lyria';
   let u: URL;
-  try { u = new URL((fal || omni || image || nano) && !p.baseUrl.trim() ? (omni ? OMNI_DEFAULT_URL : FAL_DEFAULT_URL) : p.baseUrl); } catch { return 'Địa chỉ API không hợp lệ.'; }
+  try { u = new URL((fal || omni || image || nano || lyria) && !p.baseUrl.trim() ? (omni ? OMNI_DEFAULT_URL : FAL_DEFAULT_URL) : p.baseUrl); } catch { return 'Địa chỉ API không hợp lệ.'; }
   const loopback = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
   if (u.protocol !== 'https:' && !(u.protocol === 'http:' && loopback)) return 'Địa chỉ API phải dùng https (chỉ http khi là localhost).';
   if (u.username || u.password) return 'Không đặt tài khoản/mật khẩu trong địa chỉ API.';
-  for (const [k, v] of [['rpm', p.rpm], ['giá vào', p.usdPerMillionIn], ['giá ra', p.usdPerMillionOut], ['giá mỗi giây', p.usdPerSecond], ['giá mỗi megapixel', p.usdPerMegapixel], ['giá mỗi ảnh', p.usdPerImage], ['số giây tính tiền', p.fixedSeconds]] as const) {
+  for (const [k, v] of [['rpm', p.rpm], ['giá vào', p.usdPerMillionIn], ['giá ra', p.usdPerMillionOut], ['giá mỗi giây', p.usdPerSecond], ['giá mỗi megapixel', p.usdPerMegapixel], ['giá mỗi ảnh', p.usdPerImage], ['giá mỗi bản nhạc', p.usdPerAudio], ['số giây tính tiền', p.fixedSeconds]] as const) {
     if (v !== undefined && (!Number.isFinite(v) || v < 0)) return `Giá trị "${k}" không hợp lệ.`;
   }
   if (image) {
@@ -106,6 +108,12 @@ export function validateProvider(p: ProviderInput): string | undefined {
     // Listed prices only cover the two Nano Banana models; any other model needs the user's number.
     const model = p.model.trim() || FAL_NANO_BANANA_DEFAULT_MODEL;
     if (p.usdPerImage === undefined && model !== NANO_BANANA.model && model !== NANO_BANANA_PRO.model) return 'Với model này hãy nhập giá mỗi ảnh (xem trang model trên fal).';
+    if (p.extraInput !== undefined && (typeof p.extraInput !== 'object' || p.extraInput === null || Array.isArray(p.extraInput) || JSON.stringify(p.extraInput).length > 4000)) return 'Tham số bổ sung phải là một đối tượng JSON nhỏ.';
+  }
+  if (lyria) {
+    // The listed price only covers Lyria 3 Pro ($0.08/track, fal's own model page); any other model needs the user's number.
+    const model = p.model.trim() || FAL_LYRIA_DEFAULT_MODEL;
+    if (p.usdPerAudio === undefined && model !== LYRIA_3_PRO.model) return 'Với model này hãy nhập giá mỗi bản nhạc (xem trang model trên fal).';
     if (p.extraInput !== undefined && (typeof p.extraInput !== 'object' || p.extraInput === null || Array.isArray(p.extraInput) || JSON.stringify(p.extraInput).length > 4000)) return 'Tham số bổ sung phải là một đối tượng JSON nhỏ.';
   }
   if (omni && p.fixedSeconds !== undefined && p.fixedSeconds <= 0) return 'Số giây tính tiền phải lớn hơn 0.';
@@ -164,6 +172,12 @@ export function validateBatch(r: BatchRequest): string | undefined {
     if (r.firstFrameRef !== undefined) {
       if (typeof r.firstFrameRef !== 'object' || r.firstFrameRef === null || !RUN_ID_RE.test(r.firstFrameRef.runId) || !FIRST_FRAME_FILE_RE.test(r.firstFrameRef.file)) return 'Khung hình đầu không hợp lệ.';
     }
+  }
+  if (r.audio !== undefined) {
+    // A music bed needs a clip to sit under: video and chain batches only.
+    // fal lists no prompt limit for Lyria; the 2000-char cap matches the idea cap (app-side).
+    if (r.mode === 'image') return 'Nhạc nền chỉ dùng cho lô video (ảnh → video cũng được).';
+    if (typeof r.audio !== 'object' || r.audio === null || typeof (r.audio as { prompt?: unknown }).prompt !== 'string' || !(r.audio as { prompt: string }).prompt.trim() || (r.audio as { prompt: string }).prompt.length > 2000) return 'Nhạc nền cần một mô tả ngắn (tối đa 2000 ký tự).';
   }
   return undefined;
 }
@@ -645,6 +659,7 @@ export class SkyloomService {
     const cfg: ProviderConfig = p.kind === 'fal-video' ? { ...rest, baseUrl: rest.baseUrl.trim() || FAL_DEFAULT_URL }
       : p.kind === 'fal-image' ? { ...rest, baseUrl: rest.baseUrl.trim() || FAL_DEFAULT_URL, model: rest.model.trim() || FAL_IMAGE_DEFAULT_MODEL }
       : p.kind === 'fal-nano-banana' ? { ...rest, baseUrl: rest.baseUrl.trim() || FAL_DEFAULT_URL, model: rest.model.trim() || FAL_NANO_BANANA_DEFAULT_MODEL }
+      : p.kind === 'fal-lyria' ? { ...rest, baseUrl: rest.baseUrl.trim() || FAL_DEFAULT_URL, model: rest.model.trim() || FAL_LYRIA_DEFAULT_MODEL }
       : p.kind === 'gemini-omni-video' ? { ...rest, baseUrl: rest.baseUrl.trim() || OMNI_DEFAULT_URL, model: rest.model.trim() || OMNI_DEFAULT_MODEL }
       : rest;
     const list = (await this.#o.config.load()).filter((x) => x.id !== cfg.id);
@@ -681,6 +696,12 @@ export class SkyloomService {
           ...(c.usdPerImage !== undefined ? { usdPerImage: c.usdPerImage } : {}), ...(c.extraInput ? { extraInput: c.extraInput } : {}),
           ...(c.rpm !== undefined ? { rpm: c.rpm } : {}), ...(this.#o.pollIntervalMs !== undefined ? { pollIntervalMs: this.#o.pollIntervalMs } : {}), ...f,
         }));
+      } else if (c.kind === 'fal-lyria') {
+        registry.register(falLyria({
+          id: c.id, label: c.label, apiKey, model: c.model || FAL_LYRIA_DEFAULT_MODEL, baseUrl: c.baseUrl || FAL_DEFAULT_URL,
+          ...(c.usdPerAudio !== undefined ? { usdPerAudio: c.usdPerAudio } : {}), ...(c.extraInput ? { extraInput: c.extraInput } : {}),
+          ...(c.rpm !== undefined ? { rpm: c.rpm } : {}), ...(this.#o.pollIntervalMs !== undefined ? { pollIntervalMs: this.#o.pollIntervalMs } : {}), ...f,
+        }));
       } else if (c.kind === 'gemini-omni-video') {
         registry.register(geminiOmniVideo({
           id: c.id, label: c.label, apiKey, model: c.model || OMNI_DEFAULT_MODEL, usdPerSecond: c.usdPerSecond ?? 0, baseUrl: c.baseUrl || OMNI_DEFAULT_URL,
@@ -705,6 +726,8 @@ export class SkyloomService {
       if (!registry.list().some((p) => p.kinds.includes('video'))) registry.register(mockProvider({ id: 'demo-video', kinds: ['video', 'image'], costPerCall: usd(0.05), failFirst: 1, delay, maxConcurrent: 3 }));
       // A chain needs a still provider even when a real video provider is already registered (demo-video only appears when no video provider exists).
       if (!registry.list().some((p) => p.kinds.includes('image'))) registry.register(mockProvider({ id: 'demo-image', kinds: ['image'], costPerCall: usd(0.05), delay, maxConcurrent: 3 }));
+      // The audio add-on in demo mode: one $0.08 mock track per idea, same flat price as Lyria 3 Pro.
+      if (!registry.list().some((p) => p.kinds.includes('audio'))) registry.register(mockProvider({ id: 'demo-audio', kinds: ['audio'], costPerCall: usd(0.08), delay, maxConcurrent: 3 }));
     }
     return registry;
   }
@@ -716,6 +739,7 @@ export class SkyloomService {
       ...(image ? { kind: 'image' as const, noun: 'ảnh', ...(r.imagesPerIdea !== undefined ? { imagesPerIdea: r.imagesPerIdea } : {}), ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}),
       ...(chain ? { kind: 'chain' as const, noun: 'cặp ảnh+video', ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}),
       ...(!image && !chain && r.firstFrameImage ? { firstFrameImage: r.firstFrameImage } : {}),
+      ...(r.audio ? { audio: { prompt: r.audio.prompt } } : {}),
     };
   }
 
@@ -817,10 +841,13 @@ export class SkyloomService {
     }
     // A chain's still costs the same whatever video provider runs, so it is added to every row too.
     const image = spec.kind === 'chain' ? registry.pick(imageCall(spec, probe), strategy).cost : 0;
+    // Same for the music leg: one flat track per idea, provider-independent, added to every row
+    // so each row's total matches the combined quote (the estimate's own audio line shows the split).
+    const audio = spec.audio ? registry.pick(audioCall(spec), strategy).cost : 0;
     return registry.list().filter((p) => p.kinds.includes('video')).map((p) => {
       try {
         const videoCost = p.estimate(mediaCall);
-        const perItem = videoCost + text + image;
+        const perItem = videoCost + text + image + audio;
         return { provider: p.id, label: p.label, perItem, total: perItem * spec.ideas.length, perSecond: Math.round(videoCost / spec.video.durationSec), ...this.#audioRow(configs.get(p.id), spec.video.resolution) };
       } catch (err) {
         return { provider: p.id, label: p.label, perItem: 0, total: 0, unavailable: this.#unservableReason(configs.get(p.id), spec) ?? (err as Error).message };
@@ -850,7 +877,7 @@ export class SkyloomService {
       }
       return { req: resolved.req, estimate };
     } catch (err) {
-      if (err instanceof NoProviderError) return { error: 'Chưa có nhà cung cấp cho loại việc này. Hãy thêm ở tab "Nhà cung cấp" (video cần một nhà cung cấp video, ảnh cần một nhà cung cấp ảnh).' };
+      if (err instanceof NoProviderError) return { error: 'Chưa có nhà cung cấp cho loại việc này. Hãy thêm ở tab "Nhà cung cấp" (video cần một nhà cung cấp video, ảnh cần một nhà cung cấp ảnh, nhạc nền cần một nhà cung cấp nhạc Lyria).' };
       throw err;
     }
   }
@@ -972,7 +999,13 @@ export class SkyloomService {
         items: await Promise.all(items.map(async (i, n): Promise<ItemOutcome> => {
           if (!i.ok) return { idea: i.idea, ok: false, error: i.error };
           const media = i.video.output.media;
-          const base: ItemOutcome = { idea: i.idea, ok: true, provider: i.video.provider, costMicro: i.video.cost, prompt: i.prompt, ...(media?.url ? { mediaUrl: media.url } : {}), ...(i.image?.output.media?.url ? { stillUrl: i.image.output.media.url } : {}) };
+          const base: ItemOutcome = { idea: i.idea, ok: true, provider: i.video.provider, costMicro: i.video.cost, prompt: i.prompt, ...(media?.url ? { mediaUrl: media.url } : {}), ...(i.image?.output.media?.url ? { stillUrl: i.image.output.media.url } : {}),
+            // The music leg (step 9): a hosted track URL rides along; a track that
+            // arrived inline as bytes has no saver here, so it is recorded as an
+            // audio failure instead of silently dropping the track (fal returns a URL).
+            ...(i.audio?.output.media?.url ? { audioUrl: i.audio.output.media.url, audioCostMicro: i.audio.cost } : {}),
+            ...(i.audio?.output.media && !i.audio.output.media.url ? { audioError: 'Nhà cung cấp trả nhạc trực tiếp nhưng không có nơi lưu (chế độ này chỉ lưu nhạc qua địa chỉ).' } : {}),
+            ...(i.audioError ? { audioError: i.audioError } : {}) };
           if (media?.bytes && !media.url) {
             if (!saveBytes) return { ...base, downloadError: 'Nhà cung cấp trả video trực tiếp nhưng không có nơi lưu (chế độ này không lưu file).' };
             try { return { ...base, file: await saveBytes(n, media.bytes, media.mime) }; } catch (e) { return { ...base, downloadError: (e as Error).message }; }

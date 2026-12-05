@@ -19,9 +19,15 @@ export interface BatchSpec {
   referenceImages?: string[];
   /** Fixed first frame for video batches (a Library image): a public https URL or a base64 data URI. Chain batches generate their own still per idea instead. */
   firstFrameImage?: string;
+  /**
+   * Optional music bed (step 9): one Lyria track per idea, same brief for every
+   * item, billed flat per track. Off when absent. Video and chain batches only —
+   * a still has no clip to put music under.
+   */
+  audio?: { prompt: string };
   system?: string;
 }
-export interface Estimate { perItem: MicroUsd; total: MicroUsd; text: string }
+export interface Estimate { perItem: MicroUsd; total: MicroUsd; text: string; /** Own line for the audio leg, when the batch has one: the combined perItem/total above already include it. */ audio?: { perItem: MicroUsd; total: MicroUsd; text: string } }
 
 /** Long edge of generated stills, px. */
 const IMAGE_LONG_EDGE = 1024;
@@ -36,6 +42,13 @@ export const imageCall = (spec: BatchSpec, prompt: string): Call =>
 
 export const videoCall = (spec: BatchSpec, prompt: string, imageUrl?: string): Call =>
   ({ kind: 'video', prompt, ...spec.video, ...(imageUrl ?? spec.firstFrameImage ? { imageUrl: imageUrl ?? spec.firstFrameImage } : {}) });
+
+/** One Lyria track per idea, on the batch's music brief. */
+export const audioCall = (spec: BatchSpec): Call => ({ kind: 'audio', prompt: spec.audio!.prompt });
+
+/** Cost of the audio leg for one idea. A missing audio provider is NOT swallowed: the owner explicitly asked for music, so the quote must fail up front instead of running a silent batch. Only NoProviderError from a non-audio leg is ever swallowed (see textCost). */
+const audioCost = (registry: Registry, spec: BatchSpec, strategy: Strategy): MicroUsd =>
+  spec.audio ? registry.pick(audioCall(spec), strategy).cost : 0;
 
 const mediaCall = (spec: BatchSpec, prompt: string): Call =>
   spec.kind === 'image' ? imageCall(spec, prompt) : videoCall(spec, prompt);
@@ -57,28 +70,30 @@ const textCost = (registry: Registry, probe: string, strategy: Strategy): MicroU
 export function estimateBatch(registry: Registry, spec: BatchSpec, strategy: Strategy = 'cheapest'): Estimate {
   const probe = spec.ideas[0] ?? '';
   const t = spec.expandWithText ? textCost(registry, probe, strategy) : 0;
+  const a = audioCost(registry, spec, strategy);
+  const audioLine = spec.audio ? { perItem: a, total: a * spec.ideas.length, text: `nhạc nền Lyria: ${spec.ideas.length} bản × ${formatUsd(a)} ≈ ${formatUsd(a * spec.ideas.length)}` } : undefined;
   if (spec.kind === 'chain') {
     // One still + one clip per idea, priced as one unit: the quote is the combined total, and the budget cap is checked against it.
     const image = registry.pick(imageCall(spec, probe), strategy).cost;
     const video = registry.pick(videoCall(spec, probe, CHAIN_PROBE_IMAGE), strategy).cost;
-    const perItem = image + video + t;
+    const perItem = image + video + t + a;
     const total = perItem * spec.ideas.length;
     const noun = spec.noun ?? 'cặp ảnh+video';
-    return { perItem, total, text: `${spec.ideas.length} ${noun} × ${formatUsd(perItem)} ≈ ${formatUsd(total)}` };
+    return { perItem, total, text: `${spec.ideas.length} ${noun} × ${formatUsd(perItem)} ≈ ${formatUsd(total)}`, ...(audioLine ? { audio: audioLine } : {}) };
   }
   const v = registry.pick(mediaCall(spec, probe), strategy).cost;
   const n = countPerIdea(spec);
-  const perItem = v * n + t; // text expansion runs once per idea, not once per image
+  const perItem = v * n + t + a; // text expansion runs once per idea, not once per image — and so does the music track
   const total = perItem * spec.ideas.length;
   const noun = spec.noun ?? (spec.kind === 'image' ? 'image' : 'video');
   const text = n > 1
     ? `${spec.ideas.length} ${noun} (${n} ảnh mỗi ý tưởng) × ${formatUsd(perItem)} ≈ ${formatUsd(total)}`
     : `${spec.ideas.length} ${noun} × ${formatUsd(perItem)} ≈ ${formatUsd(total)}`;
-  return { perItem, total, text };
+  return { perItem, total, text, ...(audioLine ? { audio: audioLine } : {}) };
 }
 
 export type ItemResult =
-  | { idea: string; ok: true; video: JobResult; prompt: string; /** The still a chain animated (absent for plain video batches). */ image?: JobResult }
+  | { idea: string; ok: true; video: JobResult; prompt: string; /** The still a chain animated (absent for plain video batches). */ image?: JobResult; /** The music track for this idea, when the batch asked for one and it succeeded. */ audio?: JobResult; /** Why the music leg failed (absent when it succeeded or was never asked for): the item still counts as a success — audio is an add-on, not a blocker. */ audioError?: string }
   | { idea: string; ok: false; error: string };
 
 /** The still a chain animates, as the video call's first frame: its hosted URL, or a data URI when it arrived inline as bytes. */
@@ -111,6 +126,25 @@ export async function runBatch(queue: JobQueue, spec: BatchSpec, signal?: AbortS
             if (!(e instanceof NoProviderError)) throw e;
           }
         }
+        // The music leg runs once per idea, AFTER the media leg succeeds: no track
+        // is bought for a clip that failed. An audio failure never fails the item —
+        // audio is an add-on, not a blocker — it is recorded on the first row of
+        // the idea instead (`audioError`), and the clip still counts as a success.
+        // (Image batches make one row per image; the track still runs once per idea
+        // and rides on the first row.)
+        const addAudio = async (rows: Extract<ItemResult, { ok: true }>[]): Promise<ItemResult[]> => {
+          if (!spec.audio || rows.length === 0) return rows;
+          try {
+            const audio = await queue.run(`audio-${i}`, audioCall(spec), signal);
+            spent += audio.cost;
+            const first = rows[0]!;
+            return [{ ...first, ok: true as const, audio }, ...rows.slice(1)];
+          } catch (e) {
+            if (signal?.aborted) throw e;
+            const first = rows[0]!;
+            return [{ ...first, ok: true as const, audioError: (e as Error).message }, ...rows.slice(1)];
+          }
+        };
         if (spec.kind === 'chain') {
           // An idea fails as a unit when its still fails: the video leg cannot run without a first frame,
           // so no video request is sent for it — the same rule as step 1's N-images batches.
@@ -120,7 +154,7 @@ export async function runBatch(queue: JobQueue, spec: BatchSpec, signal?: AbortS
           if (!firstFrame) throw new Error('Ảnh tạo ra không có địa chỉ để làm khung hình đầu.');
           const video = await queue.run(`video-${i}`, videoCall(spec, prompt, firstFrame), signal);
           spent += video.cost;
-          return [{ idea, ok: true as const, video, prompt, image: still }];
+          return addAudio([{ idea, ok: true as const, video, prompt, image: still }]);
         }
         // One media job per image: each is priced, retried and saved on its own. An idea fails as a
         // unit when any of its images fails, so one row per idea stays one row per outcome.
@@ -128,10 +162,10 @@ export async function runBatch(queue: JobQueue, spec: BatchSpec, signal?: AbortS
         const videos = await Promise.all(
           Array.from({ length: n }, (_, k) => queue.run(`video-${i * n + k}`, mediaCall(spec, prompt), signal)),
         );
-        return videos.map((video) => {
+        return addAudio(videos.map((video) => {
           spent += video.cost;
           return { idea, ok: true as const, video, prompt };
-        });
+        }));
       } catch (e) {
         if (signal?.aborted) throw e;
         return [{ idea, ok: false as const, error: (e as Error).message }];

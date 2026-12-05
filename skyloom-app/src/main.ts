@@ -42,6 +42,8 @@ let chatBriefText = '';
 function estimateNodes(r: EstimateResult, req: BatchRequest): (Node | string)[] {
   if (!r.ok) return [r.error];
   const nodes: (Node | string)[] = [`${r.text}${r.total / 1e6 > req.budgetUsd ? ' — vượt ngân sách, các mục cuối sẽ bị bỏ qua.' : ''}`];
+  // The audio leg is its own line (the combined quote above already includes it).
+  if (r.audio) nodes.push(h('div', {}, r.audio.text));
   const unit = req.mode === 'chain' ? 'cặp ảnh+video' : 'clip';
   for (const row of r.breakdown ?? []) {
     nodes.push(h('div', {}, row.unavailable !== undefined
@@ -100,6 +102,13 @@ async function batchView(): Promise<HTMLElement> {
   const budget = h('input', { type: 'number', min: 0, step: 0.5, value: 1 });
   const strategy = h('select', {}, h('option', { value: 'cheapest' }, 'Rẻ nhất trước'), h('option', { value: 'priority' }, 'Theo thứ tự nhà cung cấp'));
   const expand = h('input', { type: 'checkbox', checked: true });
+  // Music bed (step 9): opt-in, off by default. One Lyria track per clip, same
+  // brief for the whole batch, $0.08/track flat — created after each clip, so a
+  // failed track never fails the clip (the failure is recorded on the item).
+  const audioCheck = h('input', { type: 'checkbox' });
+  const audioPrompt = h('input', { placeholder: 'vd: nhạc nền vui vẻ, ukulele nhẹ, không lời', 'aria-label': 'Mô tả nhạc nền' });
+  const audioField = field('Nhạc nền', audioPrompt, 'Một bản nhạc Lyria cho mỗi clip ($0.08/bản, tạo bằng Lyria qua fal.ai). Nhạc lỗi thì clip vẫn tính là thành công.');
+  const audioRow = h('label', { class: 'check' }, audioCheck, 'Thêm nhạc nền cho mỗi clip (Lyria, fal.ai)');
   const count = h('input', { type: 'number', min: 1, max: 10, value: 1 });
   const countField = field('Số ảnh mỗi ý tưởng', count, 'Chỉ cho lô ảnh, từ 1 đến 10.');
   const refNote = h('div', { class: 'hint', 'aria-live': 'polite' });
@@ -268,6 +277,7 @@ async function batchView(): Promise<HTMLElement> {
       ...(image ? { imagesPerIdea: Math.min(10, Math.max(1, Number((count as HTMLInputElement).value) || 1)) } : {}),
       ...((image || chain) && refs.length ? { referenceImages: [...refs] } : {}),
       ...(m === 'video' && pendingFirstFrame ? { firstFrameRef: { runId: pendingFirstFrame.runId, file: pendingFirstFrame.file } } : {}),
+      ...(m !== 'image' && (audioCheck as HTMLInputElement).checked && (audioPrompt as HTMLInputElement).value.trim() ? { audio: { prompt: (audioPrompt as HTMLInputElement).value.trim() } } : {}),
     };
   };
   const rows = new Map<number, { st: HTMLElement; sub: HTMLElement }>();
@@ -320,8 +330,10 @@ async function batchView(): Promise<HTMLElement> {
 
   function finish(out: BatchOutcome): void {
     out.items.forEach((it, i) => {
-      if (it.ok) setStatus(i, `Xong · ${usdText(it.costMicro ?? 0)}`, 'ok', `${it.provider}${it.file ? ` · đã lưu ${it.file}` : it.downloadError ? ` · không tải được: ${it.downloadError}` : it.mediaUrl ? ` · ${it.mediaUrl}` : ''}`);
-      else setStatus(i, 'Lỗi', 'bad', it.error);
+      if (it.ok) {
+        const audioNote = it.audioFile ? ` · nhạc: ${it.audioFile}` : it.audioError ? ` · nhạc lỗi: ${it.audioError}` : it.audioUrl ? ` · nhạc: ${it.audioUrl}` : '';
+        setStatus(i, `Xong · ${usdText(it.costMicro ?? 0)}`, 'ok', `${it.provider}${it.file ? ` · đã lưu ${it.file}` : it.downloadError ? ` · không tải được: ${it.downloadError}` : it.mediaUrl ? ` · ${it.mediaUrl}` : ''}${audioNote}`);
+      } else setStatus(i, 'Lỗi', 'bad', it.error);
     });
     const ok = out.items.filter((i) => i.ok).length;
     summary.className = 'summary';
@@ -337,6 +349,7 @@ async function batchView(): Promise<HTMLElement> {
         countField, refField, frameField),
       refNote,
       h('label', { class: 'check' }, expand, 'Dùng văn bản AI mở rộng mỗi ý tưởng thành mô tả cảnh quay trước'),
+      audioRow, audioField,
       h('div', { class: 'row' }, estBtn, runBtn, cancelBtn), estimateBox, spendLine),
     h('div', { class: 'card' }, h('h2', {}, 'Tiến độ'), list, summary),
     h('div', { class: 'card' }, h('h2', {}, 'Hàng chờ'), h('div', { class: 'hint' }, 'Lô mới chờ sau lô đang chạy thay vì báo lỗi; trần chi tiêu được kiểm lại lúc lô bắt đầu chạy.'), queueList),
@@ -353,6 +366,8 @@ async function batchView(): Promise<HTMLElement> {
     for (const el of [dur, res]) el.closest('.fld')!.toggleAttribute('hidden', image);
     for (const el of [countField]) el.toggleAttribute('hidden', !image);
     for (const el of [refField, refNote]) el.toggleAttribute('hidden', !(image || chain));
+    // A still has no clip to put music under: the audio option is video/chain only.
+    for (const el of [audioRow, audioField]) el.toggleAttribute('hidden', image);
     frameField.toggleAttribute('hidden', m !== 'video' || !pendingFirstFrame);
     frameName.textContent = pendingFirstFrame ? pendingFirstFrame.file : '';
   };
@@ -601,9 +616,10 @@ async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLEl
       } }, 'Xoay token')))))),
     hookMsg);
   const f = {
-    kind: h('select', {}, h('option', { value: 'openai-compat-text' }, 'Văn bản (chat-completions)'), h('option', { value: 'fal-video' }, 'Video (fal.ai)'), h('option', { value: 'gemini-omni-video' }, 'Video (Gemini Omni)'), h('option', { value: 'fal-image' }, 'Ảnh (fal.ai)'), h('option', { value: 'fal-nano-banana' }, 'Ảnh Nano Banana (fal.ai)')),
+    kind: h('select', {}, h('option', { value: 'openai-compat-text' }, 'Văn bản (chat-completions)'), h('option', { value: 'fal-video' }, 'Video (fal.ai)'), h('option', { value: 'gemini-omni-video' }, 'Video (Gemini Omni)'), h('option', { value: 'fal-image' }, 'Ảnh (fal.ai)'), h('option', { value: 'fal-nano-banana' }, 'Ảnh Nano Banana (fal.ai)'), h('option', { value: 'fal-lyria' }, 'Nhạc (Lyria, fal.ai)')),
     pmp: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD/megapixel (để trống = giá niêm yết của flux/schnell)' }),
     pimg: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD/ảnh (để trống = giá niêm yết Nano Banana)' }),
+    paud: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD/bản nhạc (để trống = giá niêm yết Lyria 3 Pro $0.08)' }),
     fixed: h('input', { type: 'number', min: 1, step: 'any', placeholder: 'tuỳ chọn, vd: 10' }),
     preset: h('select', {}, h('option', { value: '' }, 'Tuỳ chỉnh (dạng request chung)'), ...FAL_PRESETS.map((x) => h('option', { value: x.id }, x.label))),
     usdPerSecond: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD/giây (để trống = giá niêm yết của mẫu fal)' }),
@@ -625,6 +641,7 @@ async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLEl
     show(f.usdPerSecond, k === 'fal-video' || k === 'gemini-omni-video');
     show(f.pmp, k === 'fal-image');
     show(f.pimg, k === 'fal-nano-banana');
+    show(f.paud, k === 'fal-lyria');
     show(f.extra, k !== 'openai-compat-text');
     for (const el of textOnly) show(el, k === 'openai-compat-text');
   };
@@ -642,7 +659,7 @@ async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLEl
     const p: ProviderInput = {
       id: f.id.value.trim(), label: f.label.value.trim(), kind: f.kind.value as ProviderInput['kind'], baseUrl: f.baseUrl.value.trim(), model: f.model.value.trim(), apiKey: f.key.value,
       ...(num(f.rpm) !== undefined ? { rpm: num(f.rpm)! } : {}), ...(f.kind.value === 'openai-compat-text' && num(f.pin) !== undefined ? { usdPerMillionIn: num(f.pin)! } : {}), ...(f.kind.value === 'openai-compat-text' && num(f.pout) !== undefined ? { usdPerMillionOut: num(f.pout)! } : {}),
-      ...(f.kind.value === 'fal-video' && f.preset.value ? { preset: f.preset.value } : {}), ...(f.kind.value === 'gemini-omni-video' && num(f.fixed) !== undefined ? { fixedSeconds: num(f.fixed)! } : {}), ...(video && num(f.usdPerSecond) !== undefined ? { usdPerSecond: num(f.usdPerSecond)! } : {}), ...(f.kind.value === 'fal-image' && num(f.pmp) !== undefined ? { usdPerMegapixel: num(f.pmp)! } : {}), ...(f.kind.value === 'fal-nano-banana' && num(f.pimg) !== undefined ? { usdPerImage: num(f.pimg)! } : {}), ...(extraInput ? { extraInput } : {}),
+      ...(f.kind.value === 'fal-video' && f.preset.value ? { preset: f.preset.value } : {}), ...(f.kind.value === 'gemini-omni-video' && num(f.fixed) !== undefined ? { fixedSeconds: num(f.fixed)! } : {}), ...(video && num(f.usdPerSecond) !== undefined ? { usdPerSecond: num(f.usdPerSecond)! } : {}), ...(f.kind.value === 'fal-image' && num(f.pmp) !== undefined ? { usdPerMegapixel: num(f.pmp)! } : {}), ...(f.kind.value === 'fal-nano-banana' && num(f.pimg) !== undefined ? { usdPerImage: num(f.pimg)! } : {}), ...(f.kind.value === 'fal-lyria' && num(f.paud) !== undefined ? { usdPerAudio: num(f.paud)! } : {}), ...(extraInput ? { extraInput } : {}),
     };
     const r = await api.saveProvider(p);
     f.key.value = ''; // never keep the key in the page after sending it
@@ -653,14 +670,14 @@ async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLEl
     ...(secureKeys ? [] : [h('div', { class: 'note' }, 'Máy này chưa có kho khoá an toàn của hệ điều hành, nên ứng dụng sẽ không lưu khoá API.')]),
     h('div', { class: 'card' }, h('h2', {}, 'Nhà cung cấp đã thêm'),
       list.length === 0 ? h('div', { class: 'hint' }, 'Chưa có nhà cung cấp nào.') :
-        h('table', {}, h('tbody', {}, ...list.map((p) => h('tr', {}, h('td', {}, p.label), h('td', {}, p.kind === 'openai-compat-text' ? 'văn bản' : p.kind === 'fal-image' || p.kind === 'fal-nano-banana' ? 'ảnh' : 'video'), h('td', {}, p.model), h('td', {}, p.baseUrl),
+        h('table', {}, h('tbody', {}, ...list.map((p) => h('tr', {}, h('td', {}, p.label), h('td', {}, p.kind === 'openai-compat-text' ? 'văn bản' : p.kind === 'fal-image' || p.kind === 'fal-nano-banana' ? 'ảnh' : p.kind === 'fal-lyria' ? 'nhạc' : 'video'), h('td', {}, p.model), h('td', {}, p.baseUrl),
           h('td', {}, h('button', { class: 'btn ghost', onclick: async () => { await api.removeProvider(p.id); void render(); } }, 'Xoá')))))),
       h('div', { class: 'hint mt10' }, 'Khoá API được gửi một lần tới tiến trình chính, mã hoá bằng kho khoá hệ điều hành và không bao giờ đọc ngược lại ra giao diện.')),
     webhookCard,
     h('div', { class: 'card' }, h('h2', {}, 'Thêm nhà cung cấp'),
       h('div', { class: 'grid' }, field('Loại', f.kind), field('Mã', f.id), field('Tên', f.label), field('Địa chỉ API', f.baseUrl, 'Phải là https.'), field('Model', f.model, 'fal: mã endpoint của model, lấy từ trang model.'), field('Khoá API', f.key),
         field('Giới hạn request/phút', f.rpm), field('Giá vào (USD/1M token)', f.pin), field('Giá ra (USD/1M token)', f.pout),
-        field('Mẫu model video', f.preset, 'Mẫu quyết định tên tham số và độ dài hỗ trợ. Chọn mẫu sẽ điền gợi ý vào ô Model.'), field('Số giây tính tiền mỗi clip', f.fixed, 'Chỉ khi model luôn làm clip cùng độ dài: app dùng số này để báo giá và giữ trần ngân sách.'), field('Giá mỗi megapixel ảnh (USD)', f.pmp, 'fal flux/schnell: $0.003 mỗi megapixel (niêm yết 17/10/2026) nên có thể để trống; model khác phải tự nhập. Ảnh 576×1024 ≈ 0,59 megapixel.'), field('Giá mỗi ảnh Nano Banana (USD)', f.pimg, 'Nano Banana: $0,0398/ảnh; Pro: $0,15/ảnh (niêm yết 4/12/2026) nên có thể để trống; model khác phải tự nhập. Model mặc định là fal-ai/nano-banana; nhập fal-ai/nano-banana-pro để dùng Pro.'), field('Giá mỗi giây video (USD)', f.usdPerSecond, 'App dùng số này để báo giá và giữ trần ngân sách. Với mẫu fal có thể để trống để dùng giá niêm yết: Kling v3 Standard $0.084/s tắt tiếng, $0.126/s có tiếng; Wan 2.7 $0.10 ở 720p, $0.15 ở 1080p; Veo 3.1 Lite 720p $0.05 có tiếng / $0.03 không tiếng, 1080p $0.08/$0.05; Veo 3.1 Fast $0.15/$0.10; Veo 3.1 Standard $0.40/$0.20. Các mẫu image-to-video (Kling I2V, Veo I2V) dùng cùng giá với mẫu text-to-video tương ứng. Veo mặc định có tiếng — để trống ô này và tham số bổ sung để dùng giá niêm yết; đặt tham số bổ sung {"generate_audio": false} để tắt tiếng, giá tự đổi theo. Đổi model khác thì phải tự nhập.'),
+        field('Mẫu model video', f.preset, 'Mẫu quyết định tên tham số và độ dài hỗ trợ. Chọn mẫu sẽ điền gợi ý vào ô Model.'), field('Số giây tính tiền mỗi clip', f.fixed, 'Chỉ khi model luôn làm clip cùng độ dài: app dùng số này để báo giá và giữ trần ngân sách.'), field('Giá mỗi megapixel ảnh (USD)', f.pmp, 'fal flux/schnell: $0.003 mỗi megapixel (niêm yết 17/10/2026) nên có thể để trống; model khác phải tự nhập. Ảnh 576×1024 ≈ 0,59 megapixel.'), field('Giá mỗi ảnh Nano Banana (USD)', f.pimg, 'Nano Banana: $0,0398/ảnh; Pro: $0,15/ảnh (niêm yết 4/12/2026) nên có thể để trống; model khác phải tự nhập. Model mặc định là fal-ai/nano-banana; nhập fal-ai/nano-banana-pro để dùng Pro.'), field('Giá mỗi bản nhạc Lyria (USD)', f.paud, 'Lyria 3 Pro: $0,08/bản (niêm yết 5/12/2026) nên có thể để trống; model khác phải tự nhập. Model mặc định là fal-ai/lyria3/pro.'), field('Giá mỗi giây video (USD)', f.usdPerSecond, 'App dùng số này để báo giá và giữ trần ngân sách. Với mẫu fal có thể để trống để dùng giá niêm yết: Kling v3 Standard $0.084/s tắt tiếng, $0.126/s có tiếng; Wan 2.7 $0.10 ở 720p, $0.15 ở 1080p; Veo 3.1 Lite 720p $0.05 có tiếng / $0.03 không tiếng, 1080p $0.08/$0.05; Veo 3.1 Fast $0.15/$0.10; Veo 3.1 Standard $0.40/$0.20. Các mẫu image-to-video (Kling I2V, Veo I2V) dùng cùng giá với mẫu text-to-video tương ứng. Veo mặc định có tiếng — để trống ô này và tham số bổ sung để dùng giá niêm yết; đặt tham số bổ sung {"generate_audio": false} để tắt tiếng, giá tự đổi theo. Đổi model khác thì phải tự nhập.'),
         field('Tham số bổ sung (JSON)', f.extra, 'Tham số riêng của model, gộp vào request. Mặc định app gửi prompt, duration, aspect_ratio, resolution.')),
       h('div', { class: 'row' }, save), msg),
     h('div', { class: 'note' }, list.some((p) => p.kind !== 'openai-compat-text') ? 'Đã có nhà cung cấp video. Tên tham số và dạng kết quả khác nhau theo từng model: hãy chạy thử một lô nhỏ trước. Gemini Omni nhận tỉ lệ (9:16 hoặc 16:9) và độ nét từ lô, nhưng không cho chọn độ dài clip: ô "độ dài" chỉ dùng để báo giá, nên hãy điền "Số giây tính tiền mỗi clip" theo độ dài thực tế bạn thấy.' : demo ? 'Chưa có nhà cung cấp video. Chế độ chạy thử dùng nhà cung cấp giả để bạn xem trọn luồng.' : 'Chưa có nhà cung cấp video nên chưa chạy được lô thật. Hãy thêm một nhà cung cấp loại "Video (fal.ai)" hoặc "Video (Gemini Omni)".'));

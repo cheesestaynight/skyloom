@@ -85,3 +85,16 @@ describe('readFirstFrame', () => {
     ]) expect(await readFirstFrame(base, ref)).toMatchObject({ ok: false });
   });
 });
+
+describe('music beds in history (step 9)', () => {
+  it('reads audio fields back from batch.json', async () => {
+    await run('2026-12-05T00-00-00-000Z', { outcome: { spentMicro: 100, cancelled: false, items: [
+      { idea: 'a', ok: true, provider: 'kling', costMicro: 420_000, file: 'videos/001.mp4', audioUrl: 'https://cdn/t.mp3', audioCostMicro: 80_000, audioFile: 'audio/001.mp3' },
+      { idea: 'b', ok: true, provider: 'kling', costMicro: 420_000, file: 'videos/002.mp4', audioError: 'nhạc lỗi' },
+    ] } });
+    const entries = await listHistory(base);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.items[0]).toMatchObject({ audioFile: 'audio/001.mp3', audioUrl: 'https://cdn/t.mp3', audioCostMicro: 80_000 });
+    expect(entries[0]!.items[1]).toMatchObject({ audioError: 'nhạc lỗi' });
+  });
+});

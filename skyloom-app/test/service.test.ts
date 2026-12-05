@@ -1004,3 +1004,108 @@ describe('recipes + webhook pending (step 6)', () => {
     }
   });
 });
+
+describe('audio add-on: Lyria music bed (step 9)', () => {
+  const lyria = (over: Partial<ProviderInput> = {}): ProviderInput => ({ id: 'fal-lyria', label: 'lyria', kind: 'fal-lyria', baseUrl: '', model: '', apiKey: 'fal-secret', ...over });
+  const kling = (over: Partial<ProviderInput> = {}): ProviderInput => ({ id: 'kling', label: 'kling', kind: 'fal-video', baseUrl: '', model: 'fal-ai/kling-video/v3/standard/text-to-video', preset: 'kling-v3-standard', apiKey: 'fal-secret', ...over });
+
+  it('listed model needs no price; another model does; defaults are stored and the key is not', async () => {
+    expect(validateProvider(lyria())).toBeUndefined();
+    expect(validateProvider(lyria({ model: 'vendor/other' }))).toMatch(/mỗi bản nhạc/);
+    expect(validateProvider(lyria({ model: 'vendor/other', usdPerAudio: 0.04 }))).toBeUndefined();
+    expect(validateProvider(lyria({ usdPerAudio: -1 }))).toMatch(/không hợp lệ/);
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config });
+    expect((await s.saveProvider(lyria())).ok).toBe(true);
+    expect(m.cfg[0]).toMatchObject({ kind: 'fal-lyria', baseUrl: 'https://queue.fal.run', model: 'fal-ai/lyria3/pro' });
+    expect(JSON.stringify(m.cfg)).not.toContain('fal-secret');
+  });
+
+  it('batch validation: music needs a brief, and only video/chain batches take it', () => {
+    expect(validateBatch(req({ audio: { prompt: ' ' } }))).toMatch(/mô tả ngắn/);
+    expect(validateBatch(req({ audio: { prompt: 'x'.repeat(2001) } }))).toMatch(/mô tả ngắn/);
+    expect(validateBatch(req({ mode: 'image', audio: { prompt: 'nhạc vui' } }))).toMatch(/chỉ dùng cho lô video/);
+    expect(validateBatch(req({ audio: { prompt: 'nhạc vui' } }))).toBeUndefined();
+    expect(validateBatch(req({ mode: 'chain', audio: { prompt: 'nhạc vui' } }))).toBeUndefined();
+  });
+
+  it('demo mode quotes video + $0.08/track on its own line, and the combined total is cap-checked', async () => {
+    const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()), demo: true, demoDelayMs: 1, retryBaseMs: 1 });
+    const est = await s.estimate(req({ ideas: ['a', 'b'], audio: { prompt: 'nhạc vui' } }));
+    expect(est).toMatchObject({ ok: true, perItem: 130_000, total: 260_000 }); // 2 × ($0.05 demo clip + $0.08 demo track)
+    expect((est as any).audio).toEqual({ perItem: 80_000, total: 160_000, text: expect.stringContaining('nhạc nền Lyria') });
+    // The breakdown rows carry the audio leg too, so a row total matches the combined quote.
+    expect((est as any).breakdown[0]).toMatchObject({ perItem: 130_000, total: 260_000 });
+    // A $0.25 budget fits one combined item ($0.13) plus the second clip ($0.05) — but not its
+    // track ($0.08): the budget stops the AUDIO leg, and the decided failure semantics mean
+    // the second clip still succeeds, recorded with an audio error instead of music.
+    const out = await s.run(req({ ideas: ['a', 'b'], budgetUsd: 0.25, audio: { prompt: 'nhạc vui' } }));
+    if ('error' in out) throw new Error(out.error);
+    expect(out.items.filter((i) => i.ok)).toHaveLength(2);
+    expect(out.spentMicro).toBe(180_000); // $0.13 + $0.05: the second track was never bought
+    // Which idea's track loses the race is timing-dependent (both ideas run
+    // concurrently), so assert the shape, not the order: exactly one track bought.
+    const withTrack = out.items.filter((i) => i.audioUrl !== undefined);
+    const withoutTrack = out.items.filter((i) => i.audioUrl === undefined);
+    expect(withTrack).toHaveLength(1);
+    expect(withTrack[0]).toMatchObject({ ok: true, audioUrl: expect.stringContaining('mock://demo-audio/'), audioCostMicro: 80_000 });
+    expect(withoutTrack).toHaveLength(1);
+    expect(withoutTrack[0]).toMatchObject({ ok: true, audioError: expect.stringContaining('remain') });
+  });
+
+  it('demo mode runs the track after each clip and records its URL + cost on the item', async () => {
+    const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()), demo: true, demoDelayMs: 1, retryBaseMs: 1 });
+    const out = await s.run(req({ ideas: ['a', 'b'], audio: { prompt: 'nhạc vui' } }));
+    if ('error' in out) throw new Error(out.error);
+    expect(out.items.every((i) => i.ok)).toBe(true);
+    for (const it of out.items) {
+      expect(it.audioUrl).toMatch(/^mock:\/\/demo-audio\//);
+      expect(it.audioCostMicro).toBe(80_000);
+      expect(it.audioError).toBeUndefined();
+    }
+    expect(out.spentMicro).toBe(260_000);
+    expect((await s.spend()).spentToday).toBe(260_000); // ledger settles the audio leg too
+  });
+
+  it('asking for music with no audio provider fails the quote instead of running silent', async () => {
+    const m = memory();
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, retryBaseMs: 1, pollIntervalMs: 1 });
+    // A real video provider is registered, so the video leg alone would quote — but the music leg has no provider.
+    await s.saveProvider(kling());
+    expect(await s.estimate(req({ ideas: ['a'], durationSec: 5, audio: { prompt: 'nhạc vui' } }))).toMatchObject({ ok: false, error: expect.stringContaining('nhạc Lyria') });
+  });
+
+  it('a real Lyria provider serves the track: body is just the prompt, cost is $0.08', async () => {
+    const seen: any[] = [];
+    let origin = '';
+    const server = createServer((rq, rs) => {
+      let raw = '';
+      rq.on('data', (d) => (raw += d));
+      rq.on('end', () => {
+        rs.setHeader('content-type', 'application/json');
+        if (rq.method === 'POST') { seen.push({ url: rq.url, body: JSON.parse(raw) }); rs.end(JSON.stringify({ request_id: 'r', status_url: `${origin}/m/requests/r/status`, response_url: `${origin}/m/requests/r/response` })); }
+        else if (rq.url!.endsWith('/status')) rs.end(JSON.stringify({ status: 'COMPLETED' }));
+        else rs.end(JSON.stringify(seen[seen.length - 1]!.url === '/fal-ai/lyria3/pro' ? { audio: 'https://cdn.example/t.mp3' } : { video: { url: 'https://cdn.example/v.mp4' } }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const close = (): Promise<void> => new Promise((r) => server.close(() => r()));
+    try {
+      origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const m = memory();
+      const s = new SkyloomService({ keys: m.keyStore, config: m.config, retryBaseMs: 1, pollIntervalMs: 1 });
+      await s.saveProvider(kling({ baseUrl: origin }));
+      await s.saveProvider(lyria({ baseUrl: origin }));
+      const est = await s.estimate(req({ ideas: ['a'], durationSec: 5, audio: { prompt: 'nhạc vui' } }));
+      expect(est).toMatchObject({ ok: true, perItem: 500_000 }); // 5 s × $0.084 Kling + $0.08 Lyria
+      expect((est as any).audio).toEqual({ perItem: 80_000, total: 80_000, text: expect.stringContaining('$0.08') });
+      const out = await s.run(req({ ideas: ['a'], durationSec: 5, audio: { prompt: 'nhạc vui' } }));
+      if ('error' in out) throw new Error(out.error);
+      expect(out.items).toHaveLength(1);
+      expect(out.items[0]).toMatchObject({ ok: true, mediaUrl: 'https://cdn.example/v.mp4', audioUrl: 'https://cdn.example/t.mp3', audioCostMicro: 80_000 });
+      expect(out.spentMicro).toBe(500_000);
+      const track = seen.find((x) => x.url === '/fal-ai/lyria3/pro');
+      expect(track.body).toEqual({ prompt: 'nhạc vui' });
+    } finally { await close(); }
+  });
+});

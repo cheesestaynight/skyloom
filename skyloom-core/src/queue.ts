@@ -12,13 +12,15 @@ export interface QueueOptions {
   /** Jobs running at once across all providers. */
   concurrency?: number;
   strategy?: Strategy;
+  /** Pin the run to one provider id: only that provider is tried for calls it can serve (no cross-provider fallback). Absent = route by strategy. Calls the pinned provider cannot serve (e.g. a chain's still leg, text expansion) still route by strategy. */
+  provider?: string;
   retry?: Partial<RetryPolicy>;
   sleep?: Sleep;
   now?: () => number;
   /** 0..1, injectable so tests are deterministic. */
   random?: () => number;
 }
-export interface JobResult { provider: string; output: Output; cost: MicroUsd; attempts: number }
+export interface JobResult { provider: string; output: Output; cost: MicroUsd; attempts: number; /** Failed attempts before the winning one (empty when the first attempt succeeded): the provider + error of each, so a fallback is visible in the durable record instead of living only in the transient SSE event. */ failedAttempts: Attempt[] }
 export type QueueEvent =
   | { type: 'start'; job: string; provider: string; attempt: number }
   | { type: 'retry'; job: string; provider: string; attempt: number; waitMs: number; error: string }
@@ -36,7 +38,7 @@ const DEFAULT_RETRY: RetryPolicy = { maxAttempts: 4, baseMs: 1_000, maxMs: 60_00
  * a rate limit is waited out, and a refused request is not retried elsewhere under another account.
  */
 export class JobQueue {
-  #o: Required<Omit<QueueOptions, 'retry'>> & { retry: RetryPolicy };
+  #o: Required<Omit<QueueOptions, 'retry' | 'provider'>> & { retry: RetryPolicy; provider?: string };
   #global: Semaphore;
   #perProvider = new Map<string, { sem: Semaphore; rate: RateLimiter | undefined }>();
   #listeners = new Set<(e: QueueEvent) => void>();
@@ -47,6 +49,7 @@ export class JobQueue {
       budget: o.budget,
       concurrency: o.concurrency ?? 4,
       strategy: o.strategy ?? 'priority',
+      provider: o.provider,
       retry: { ...DEFAULT_RETRY, ...o.retry },
       sleep: o.sleep ?? realSleep,
       now: o.now ?? Date.now,
@@ -78,7 +81,18 @@ export class JobQueue {
   }
 
   async run(job: string, call: Call, signal: AbortSignal = new AbortController().signal): Promise<JobResult> {
-    const candidates = this.#o.registry.route(call, this.#o.strategy);
+    // A pinned provider is the only candidate for calls it can serve: a pinned failure fails the job
+    // with that provider's error instead of silently billing another provider. Calls it cannot serve
+    // (a chain's still leg, text expansion) still route by strategy, so the pin only ever pins its own leg.
+    const pinned = this.#o.provider ? this.#o.registry.get(this.#o.provider) : undefined;
+    if (this.#o.provider && !pinned) throw new NoProviderError(`No provider registered with id ${this.#o.provider}.`);
+    let candidates: Provider[];
+    if (pinned && pinned.kinds.includes(call.kind)) {
+      try { pinned.estimate(call); } catch (e) { throw new NoProviderError(`Provider ${pinned.id} cannot serve this call: ${(e as Error).message}`); }
+      candidates = [pinned];
+    } else {
+      candidates = this.#o.registry.route(call, this.#o.strategy);
+    }
     if (candidates.length === 0) throw new NoProviderError(`No provider registered for ${call.kind}.`);
     const release = await this.#global.acquire();
     const attempts: Attempt[] = [];
@@ -110,7 +124,7 @@ export class JobQueue {
         const output = await provider.run(call, signal);
         this.#o.budget.commit(reservation, estimate);
         this.#emit({ type: 'done', job, provider: provider.id, cost: estimate });
-        return { provider: provider.id, output, cost: estimate, attempts: attempts.length + 1 };
+        return { provider: provider.id, output, cost: estimate, attempts: attempts.length + 1, failedAttempts: [...attempts] };
       } catch (err) {
         this.#o.budget.release(reservation);
         if (signal.aborted) throw err;

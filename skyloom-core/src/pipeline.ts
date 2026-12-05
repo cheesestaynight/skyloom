@@ -25,6 +25,8 @@ export interface BatchSpec {
    * a still has no clip to put music under.
    */
   audio?: { prompt: string };
+  /** Pin the media leg to one provider id (no cross-provider fallback for that leg). A chain pins the video leg; its still leg still follows the strategy. Absent = route by strategy. */
+  provider?: string;
   system?: string;
 }
 export interface Estimate { perItem: MicroUsd; total: MicroUsd; text: string; /** Own line for the audio leg, when the batch has one: the combined perItem/total above already include it. */ audio?: { perItem: MicroUsd; total: MicroUsd; text: string } }
@@ -66,7 +68,27 @@ const textCost = (registry: Registry, probe: string, strategy: Strategy): MicroU
   }
 };
 
-/** Price the batch with the providers the chosen strategy picks, before a single request is sent. The run routes with the same strategy, so the quote names the provider the run will use first: 'priority' quotes the first registered provider that can serve each leg, 'cheapest' the cheapest one. A missing text provider means "no expansion" (cost 0), not a failed batch — the deployment has no text provider and the UI defaults expansion on. A missing MEDIA provider still throws NoProviderError, so the caller can say so up front. */
+/** Price the media leg from the pinned provider only: an unknown id, a provider that cannot serve the call, or one that cannot price it throws NoProviderError with that provider's reason — never a silent fallthrough to the cheapest provider. Unpinned, this is the strategy pick. */
+const pickMedia = (registry: Registry, spec: BatchSpec, strategy: Strategy): MicroUsd => {
+  if (!spec.provider) return registry.pick(mediaCall(spec, spec.ideas[0] ?? ''), strategy).cost;
+  const pinned = registry.get(spec.provider);
+  if (!pinned) throw new NoProviderError(`No provider registered with id ${spec.provider}.`);
+  const call = mediaCall(spec, spec.ideas[0] ?? '');
+  if (!pinned.kinds.includes(call.kind)) throw new NoProviderError(`Provider ${pinned.id} does not serve ${call.kind} batches.`);
+  try { return pinned.estimate(call); } catch (e) { throw new NoProviderError(`Provider ${pinned.id} cannot serve this batch: ${(e as Error).message}`); }
+};
+
+/** Price the video leg of a chain from the pinned provider only (same rule as pickMedia); the still leg always follows the strategy. */
+const pickVideo = (registry: Registry, spec: BatchSpec, strategy: Strategy): MicroUsd => {
+  if (!spec.provider) return registry.pick(videoCall(spec, spec.ideas[0] ?? '', CHAIN_PROBE_IMAGE), strategy).cost;
+  const pinned = registry.get(spec.provider);
+  if (!pinned) throw new NoProviderError(`No provider registered with id ${spec.provider}.`);
+  const call = videoCall(spec, spec.ideas[0] ?? '', CHAIN_PROBE_IMAGE);
+  if (!pinned.kinds.includes('video')) throw new NoProviderError(`Provider ${pinned.id} does not serve video batches.`);
+  try { return pinned.estimate(call); } catch (e) { throw new NoProviderError(`Provider ${pinned.id} cannot serve this batch: ${(e as Error).message}`); }
+};
+
+/** Price the batch with the providers the chosen strategy picks, before a single request is sent. The run routes with the same strategy, so the quote names the provider the run will use first: 'priority' quotes the first registered provider that can serve each leg, 'cheapest' the cheapest one. A missing text provider means "no expansion" (cost 0), not a failed batch — the deployment has no text provider and the UI defaults expansion on. A missing MEDIA provider still throws NoProviderError, so the caller can say so up front. A pinned provider prices the media leg alone (unknown/unservable → NoProviderError, never a silent fallthrough). */
 export function estimateBatch(registry: Registry, spec: BatchSpec, strategy: Strategy = 'cheapest'): Estimate {
   const probe = spec.ideas[0] ?? '';
   const t = spec.expandWithText ? textCost(registry, probe, strategy) : 0;
@@ -75,13 +97,13 @@ export function estimateBatch(registry: Registry, spec: BatchSpec, strategy: Str
   if (spec.kind === 'chain') {
     // One still + one clip per idea, priced as one unit: the quote is the combined total, and the budget cap is checked against it.
     const image = registry.pick(imageCall(spec, probe), strategy).cost;
-    const video = registry.pick(videoCall(spec, probe, CHAIN_PROBE_IMAGE), strategy).cost;
+    const video = pickVideo(registry, spec, strategy);
     const perItem = image + video + t + a;
     const total = perItem * spec.ideas.length;
     const noun = spec.noun ?? 'cặp ảnh+video';
     return { perItem, total, text: `${spec.ideas.length} ${noun} × ${formatUsd(perItem)} ≈ ${formatUsd(total)}`, ...(audioLine ? { audio: audioLine } : {}) };
   }
-  const v = registry.pick(mediaCall(spec, probe), strategy).cost;
+  const v = pickMedia(registry, spec, strategy);
   const n = countPerIdea(spec);
   const perItem = v * n + t + a; // text expansion runs once per idea, not once per image — and so does the music track
   const total = perItem * spec.ideas.length;

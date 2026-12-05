@@ -9,7 +9,7 @@ export type { QueueEvent, QueueOptions, JobResult, RetryPolicy } from './queue.t
 export { pollUntilDone } from './poll.ts';
 export type { PollState } from './poll.ts';
 export { RateLimiter, Semaphore } from './sync.ts';
-export { estimateBatch, imageCall, imageSize, runBatch, stillImageUrl, videoCall, CHAIN_PROBE_IMAGE } from './pipeline.ts';
+export { estimateBatch, imageCall, imageSize, runBatch, stillImageUrl, videoCall, audioCall, CHAIN_PROBE_IMAGE } from './pipeline.ts';
 export type { BatchSpec, Estimate, ItemResult } from './pipeline.ts';
 export { draftIdeas, parseDraftIdeas, MAX_BRIEF_CHARS, MAX_DRAFT_COUNT } from './draft.ts';
 export type { DraftKind } from './draft.ts';
@@ -30,3 +30,5 @@ export { falImage, findImage, FLUX_SCHNELL } from './providers/falImage.ts';
 export type { FalImageConfig } from './providers/falImage.ts';
 export { falNanoBanana, NANO_BANANA, NANO_BANANA_PRO, MAX_REFERENCE_IMAGES, MAX_REFERENCE_BYTES, MAX_FIRST_FRAME_BYTES, nanoAspectRatio, validateFirstFrameImage, validateReferenceImages } from './providers/falNanoBanana.ts';
 export type { FalNanoBananaConfig } from './providers/falNanoBanana.ts';
+export { falLyria, findAudio, LYRIA_3_PRO } from './providers/falLyria.ts';
+export type { FalLyriaConfig } from './providers/falLyria.ts';

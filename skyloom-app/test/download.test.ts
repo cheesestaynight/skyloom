@@ -92,3 +92,31 @@ describe('images', () => {
     expect(await saveVideoBytes(dir, 1, new Uint8Array([1]), 'image/jpeg', undefined, 'images')).toBe('images/002.jpg');
   });
 });
+
+describe('music beds (step 9)', () => {
+  it('saves each track as audio/NNN.mp3 next to the clip, keeping the video file', async () => {
+    const o = await serve((u) => u === '/t.mp3' ? { status: 200, type: 'audio/mpeg', body: 'MP3' } : { status: 200, type: 'video/mp4', body: 'VIDEO' });
+    const out: BatchOutcome = { spentMicro: 0, cancelled: false, items: [
+      { idea: 'a', ok: true, mediaUrl: `${o}/v.mp4`, audioUrl: `${o}/t.mp3`, audioCostMicro: 80_000 },
+      { idea: 'b', ok: true, mediaUrl: `${o}/v.mp4`, audioError: 'nhạc lỗi' },
+    ] };
+    const res = await downloadBatch(out, dir, opt);
+    expect(res.items[0]).toMatchObject({ file: 'videos/001.mp4', audioFile: 'audio/001.mp3' });
+    expect(await readFile(join(dir, 'audio/001.mp3'), 'utf8')).toBe('MP3');
+    expect(res.items[1]).toMatchObject({ file: 'videos/002.mp4', audioError: 'nhạc lỗi' });
+    expect(await readdir(join(dir, 'audio'))).toEqual(['001.mp3']);
+  });
+  it('a failed track download records audioError and never fails the item', async () => {
+    const o = await serve((u) => u === '/t.mp3' ? { status: 500 } : { status: 200, type: 'video/mp4', body: 'VIDEO' });
+    const out: BatchOutcome = { spentMicro: 0, cancelled: false, items: [{ idea: 'a', ok: true, mediaUrl: `${o}/v.mp4`, audioUrl: `${o}/t.mp3` }] };
+    const res = await downloadBatch(out, dir, opt);
+    expect(res.items[0]).toMatchObject({ ok: true, file: 'videos/001.mp4', audioError: expect.stringContaining('HTTP 500') });
+    expect(res.items[0]!.audioFile).toBeUndefined();
+  });
+  it('an audio-only outcome (clip already saved) still downloads the track', async () => {
+    const o = await serve(() => ({ status: 200, type: 'audio/mpeg', body: 'MP3' }));
+    const out: BatchOutcome = { spentMicro: 0, cancelled: false, items: [{ idea: 'a', ok: true, file: 'videos/001.mp4', audioUrl: `${o}/t.mp3` }] };
+    const res = await downloadBatch(out, dir, opt);
+    expect(res.items[0]).toMatchObject({ file: 'videos/001.mp4', audioFile: 'audio/001.mp3' });
+  });
+});

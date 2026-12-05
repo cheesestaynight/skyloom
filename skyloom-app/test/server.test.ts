@@ -524,3 +524,21 @@ describe('library (step 8)', () => {
     expect((await post('/api/library/share', { runId: RUN, file: 'videos/009.mp4' }, { cookie })).status).toBe(404);
   });
 });
+
+describe('music beds on /media (step 9)', () => {
+  const RUN = '2026-10-17T06-28-31-123Z';
+  it('serves a saved track as audio/mpeg, still authed, and never via a share link', async () => {
+    await start();
+    await mkdir(join(dir, 'data', 'runs', RUN, 'audio'), { recursive: true });
+    await writeFile(join(dir, 'data', 'runs', RUN, 'audio', '001.mp3'), '0123456789');
+    const cookie = await login();
+    const full = await get(`/media/${RUN}/audio/001.mp3`, cookie);
+    expect(full.status).toBe(200);
+    expect(full.headers.get('content-type')).toBe('audio/mpeg');
+    expect(await full.text()).toBe('0123456789');
+    expect((await get(`/media/${RUN}/audio/001.mp3`)).status).toBe(401); // still needs a login
+    expect((await get(`/media/${RUN}/audio/001.mp3?download=1`, cookie)).headers.get('content-disposition')).toMatch(/^attachment/);
+    expect((await get(`/share/${RUN}/audio/001.mp3?t=x`, cookie)).status).toBe(404); // share links stay video/image only
+    expect((await get(`/media/${RUN}/audio/001.txt`, cookie)).status).toBe(404);
+  });
+});

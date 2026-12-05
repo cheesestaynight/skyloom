@@ -7,7 +7,9 @@ import type { QueueStore } from '../src/batchQueue.ts';
 import { JOB_ID_RE } from '../src/batchQueue.ts';
 import type { PendingStore } from '../src/pendingStore.ts';
 import { PENDING_ID_RE } from '../src/pendingStore.ts';
-import type { PendingBatch, ProviderConfig, QueueJob } from '../src/shared/api.ts';
+import type { ScheduleStore } from '../src/scheduleStore.ts';
+import { isSchedule } from '../src/scheduleStore.ts';
+import type { PendingBatch, ProviderConfig, QueueJob, Schedule } from '../src/shared/api.ts';
 
 /** Minimal slice of Electron's safeStorage so the stores can be tested without Electron. */
 export interface Cipher {
@@ -72,9 +74,26 @@ export const jsonPendingStore = (dataDir: string): PendingStore => {
         && Array.isArray(((p as PendingBatch).request as { ideas?: unknown }).ideas)
         && !!(p as PendingBatch).estimate && typeof (p as PendingBatch).estimate === 'object'
         && ((p as PendingBatch).estimate as { ok?: unknown }).ok === true
-        && Number.isFinite((p as PendingBatch).createdAt) && (p as PendingBatch).source === 'webhook');
+        && Number.isFinite((p as PendingBatch).createdAt) && ((p as PendingBatch).source === 'webhook' || (p as PendingBatch).source === 'schedule'));
     },
     save: (items) => writeJson(file, items),
+  };
+};
+
+/**
+ * Schedules (step 7): `<dataDir>/schedules.json`. Only well-formed entries are
+ * kept; a broken file starts empty rather than failing startup. Same
+ * write-then-rename as the other stores.
+ */
+export const jsonScheduleStore = (dataDir: string): ScheduleStore => {
+  const file = join(dataDir, 'schedules.json');
+  return {
+    load: async () => {
+      const raw = await readJson<unknown>(file, []);
+      if (!Array.isArray(raw)) return [];
+      return raw.filter(isSchedule);
+    },
+    save: (items: Schedule[]) => writeJson(file, items),
   };
 };
 

@@ -1,10 +1,10 @@
 import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron';
 import { join } from 'node:path';
 import { SkyloomService } from '../src/service.ts';
-import type { AppInfo, BatchRequest, DraftRequest, ProviderInput, QueueJob } from '../src/shared/api.ts';
+import type { AppInfo, BatchRequest, DraftRequest, ProviderInput, QueueJob, ScheduleInput, ScheduleUpdate } from '../src/shared/api.ts';
 import { runToFolder } from './batchRun.ts';
 import { listHistory, readFirstFrame, runDir } from './history.ts';
-import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonPendingStore, jsonQueueStore } from './stores.ts';
+import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonPendingStore, jsonQueueStore, jsonScheduleStore } from './stores.ts';
 import type { Cipher } from './stores.ts';
 
 const cipher: Cipher = {
@@ -32,6 +32,11 @@ function wire(): void {
   ipcMain.handle('pending:list', () => service.listPending());
   ipcMain.handle('pending:approve', (_e, id: string) => service.approvePending(String(id)));
   ipcMain.handle('pending:reject', (_e, id: string) => service.rejectPending(String(id)));
+  ipcMain.handle('schedules:list', () => service.listSchedules());
+  ipcMain.handle('schedules:create', (_e, input: ScheduleInput) => service.createSchedule(input));
+  ipcMain.handle('schedules:update', (_e, id: string, update: ScheduleUpdate) => service.updateSchedule(String(id), update));
+  ipcMain.handle('schedules:delete', (_e, id: string) => service.deleteSchedule(String(id)));
+  ipcMain.handle('schedules:run-now', (_e, id: string) => service.runScheduleNow(String(id)));
   ipcMain.handle('batch:cancel-job', (_e, id: string) => service.cancelJob(String(id)));
   ipcMain.handle('batch:spend', () => service.spend());
   ipcMain.handle('batch:cancel', () => service.cancel());
@@ -63,6 +68,7 @@ void app.whenReady().then(() => {
     queue: jsonQueueStore(dir),
     ledger: jsonLedgerStore(dir),
     pending: jsonPendingStore(dir),
+    schedules: jsonScheduleStore(dir),
     firstFrameReader: (ref) => readFirstFrame(join(app.getPath('documents'), 'Skyloom'), ref),
     onEvent: (e) => win?.webContents.send('batch:event', e),
     runner: async (job: QueueJob, signal: AbortSignal) => {

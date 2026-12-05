@@ -1,10 +1,10 @@
 import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron';
 import { join } from 'node:path';
 import { SkyloomService } from '../src/service.ts';
-import type { AppInfo, BatchRequest, DraftRequest, ProviderInput, QueueJob, ScheduleInput, ScheduleUpdate } from '../src/shared/api.ts';
+import type { AppInfo, BatchRequest, DraftRequest, LibraryAssetPatch, ProviderInput, QueueJob, ScheduleInput, ScheduleUpdate } from '../src/shared/api.ts';
 import { runToFolder } from './batchRun.ts';
 import { listHistory, readFirstFrame, runDir } from './history.ts';
-import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonPendingStore, jsonQueueStore, jsonScheduleStore } from './stores.ts';
+import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonLibraryStore, jsonPendingStore, jsonQueueStore, jsonScheduleStore } from './stores.ts';
 import type { Cipher } from './stores.ts';
 
 const cipher: Cipher = {
@@ -40,6 +40,8 @@ function wire(): void {
   ipcMain.handle('batch:cancel-job', (_e, id: string) => service.cancelJob(String(id)));
   ipcMain.handle('batch:spend', () => service.spend());
   ipcMain.handle('batch:cancel', () => service.cancel());
+  ipcMain.handle('library:list', (_e, q?: Parameters<typeof service.listLibrary>[0]) => service.listLibrary(q));
+  ipcMain.handle('library:update', (_e, runId: string, file: string, patch: LibraryAssetPatch) => service.updateLibraryAsset(String(runId), String(file), patch));
   const base = () => join(app.getPath('documents'), 'Skyloom');
   ipcMain.handle('history:list', () => listHistory(base()));
   ipcMain.handle('history:open', async (_e, id: unknown) => {
@@ -69,10 +71,12 @@ void app.whenReady().then(() => {
     ledger: jsonLedgerStore(dir),
     pending: jsonPendingStore(dir),
     schedules: jsonScheduleStore(dir),
+    library: jsonLibraryStore(dir),
+    historyReader: () => listHistory(join(app.getPath('documents'), 'Skyloom')),
     firstFrameReader: (ref) => readFirstFrame(join(app.getPath('documents'), 'Skyloom'), ref),
     onEvent: (e) => win?.webContents.send('batch:event', e),
     runner: async (job: QueueJob, signal: AbortSignal) => {
-      const out = await runToFolder(service, job.request, join(app.getPath('documents'), 'Skyloom'), {}, { jobId: job.id, signal });
+      const out = await runToFolder(service, job.request, join(app.getPath('documents'), 'Skyloom'), {}, { jobId: job.id, signal, source: job.source });
       if ('error' in out) return { ok: false, error: out.error };
       return { ok: true, spentMicro: out.spentMicro, cancelled: out.cancelled, outputDir: out.runId, outcome: { ...out, outputDir: out.dir } };
     },

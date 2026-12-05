@@ -27,6 +27,10 @@ const api: SkyloomApi = {
   spend: () => ipcRenderer.invoke('batch:spend'),
   cancel: () => ipcRenderer.invoke('batch:cancel'),
   listHistory: () => ipcRenderer.invoke('history:list'),
+  listLibrary: (q) => ipcRenderer.invoke('library:list', q),
+  updateLibraryAsset: (runId, file, patch) => ipcRenderer.invoke('library:update', runId, file, patch),
+  // Sharing needs the web server's public /share route: desktop files have no public URL.
+  shareLibraryAsset: async () => ({ ok: false as const, error: 'Chia sẻ liên kết chỉ dùng được ở chế độ web.' }),
   openHistory: (id) => ipcRenderer.invoke('history:open', id),
   onEvent: (cb) => {
     const h = (_: unknown, e: QueueEvent) => cb(e);

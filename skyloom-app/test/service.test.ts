@@ -112,6 +112,21 @@ describe('batches', () => {
     if ('error' in out2) throw new Error(out2.error);
     expect(out2.items.every((i) => i.ok)).toBe(true);
   });
+
+  it('a first-frame batch stores only the Library reference in the queue, not the inline image', async () => {
+    const m = memory();
+    const store = memoryQueueStore();
+    const frame = `data:image/jpeg;base64,${'a'.repeat(4000)}`; // stands in for the ~2 MB data URI the Library read returns
+    const s = new SkyloomService({ keys: m.keyStore, config: m.config, demo: true, demoDelayMs: 1, retryBaseMs: 1, queue: store, firstFrameReader: async () => ({ ok: true, dataUri: frame }) });
+    const out = await s.run(req({ ideas: ['a'], firstFrameRef: { runId: '2026-12-05T01-43-31-061Z', file: 'images/001.jpg' } }));
+    if ('error' in out) throw new Error(out.error);
+    expect(out.items.every((i) => i.ok)).toBe(true); // the worker still resolves the frame at run time
+    expect(store.jobs).toHaveLength(1);
+    const stored = store.jobs[0]!;
+    expect(stored.request.firstFrameRef).toEqual({ runId: '2026-12-05T01-43-31-061Z', file: 'images/001.jpg' });
+    expect(stored.request.firstFrameImage).toBeUndefined();
+    expect(JSON.stringify(stored).length).toBeLessThan(2000); // no ~2 MB data URI in queue.json
+  });
 });
 
 describe('real text provider path', () => {

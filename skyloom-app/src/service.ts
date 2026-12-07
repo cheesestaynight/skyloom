@@ -954,7 +954,8 @@ export class SkyloomService {
     const id = newJobId();
     if (saveBytes) this.#savers.set(id, saveBytes);
     try {
-      const { job, position } = await this.#queue.enqueue(p.req, p.estimate.total, id, source);
+      // Store the batch as submitted, not the resolved request: the first-frame reference stays a small { runId, file } pointer and the ~2 MB inline image is resolved again when the worker runs it (runBatch re-resolves it). Persisting the resolved request put a base64 data URI in queue.json for every first-frame batch — four of them grew the live file to ~7 MB, and the 2 s /api/queue poll re-stringified it until the server ran out of memory (2026-12-06).
+      const { job, position } = await this.#queue.enqueue(r, p.estimate.total, id, source);
       return { ok: true, job, position };
     } catch (e) {
       this.#savers.delete(id);

@@ -80,4 +80,26 @@ describe('DurableBatchQueue (step 4)', () => {
     expect(ran).toEqual([j1.job.id]); // the cancelled job never ran
     expect((await q.cancel('q-2026-01-01T00-00-00-000Z-0000')).ok).toBe(false);
   });
+
+  it('start() prunes terminal jobs older than 7 days and keeps recent ones (bounds queue.json)', async () => {
+    const store = memoryQueueStore();
+    const DAY = 24 * 60 * 60 * 1000;
+    const mk = (status: QueueJob['status'], finishedAt: number): QueueJob => ({
+      id: newJobId(new Date(finishedAt)), createdAt: finishedAt, finishedAt, status, request: req(['x']), estimateMicro: 0, spentMicro: 0,
+    });
+    const oldDone = mk('done', TODAY - 8 * DAY);
+    const oldFailed = mk('failed', TODAY - 30 * DAY);
+    const recentFailed = mk('failed', TODAY - 3600_000);
+    const recentDone = mk('done', TODAY - 6 * DAY);
+    store.jobs.push(oldDone, oldFailed, recentFailed, recentDone);
+    const q = new DurableBatchQueue({
+      store,
+      ledger: new SpendLedger(memoryLedgerStore(), () => TODAY),
+      now: () => TODAY,
+      runner: async () => ({ ok: true, spentMicro: 0, cancelled: false }),
+    });
+    await q.start();
+    expect(q.jobs().map((j) => j.id).sort()).toEqual([recentDone.id, recentFailed.id].sort());
+    expect(store.jobs.map((j) => j.id).sort()).toEqual([recentDone.id, recentFailed.id].sort()); // the prune persists
+  });
 });

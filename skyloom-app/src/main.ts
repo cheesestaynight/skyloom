@@ -4,6 +4,7 @@ import type { QueueEvent } from 'skyloom-core';
 import { createDemoApi } from './demoApi.ts';
 import { createWebApi } from './webApi.ts';
 import { searchLibrary } from './library.ts';
+import { recentFailedJobs } from './queueView.ts';
 import type { BatchOutcome, BatchRequest, ChatDraft, DraftRequest, EstimateResult, LibraryAsset, PendingBatch, ProviderInput, QueueJob, RecipeInfo, Schedule, ScheduleInput, SkyloomApi } from './shared/api.ts';
 
 const webMode = document.querySelector('meta[name="skyloom-mode"]')?.getAttribute('content') === 'web'; // set by the web server
@@ -150,6 +151,7 @@ async function batchView(): Promise<HTMLElement> {
   const estimateBox = h('div', { class: 'estimate', 'aria-live': 'polite' });
   const spendLine = h('div', { class: 'hint', 'aria-live': 'polite' });
   const queueList = h('ul', { class: 'items' });
+  const failedList = h('ul', { class: 'items' });
   const pendingList = h('ul', { class: 'items' });
   const pendingMsg = h('div', { class: 'msg', 'aria-live': 'polite' });
   const scheduleList = h('ul', { class: 'items' });
@@ -179,6 +181,15 @@ async function batchView(): Promise<HTMLElement> {
   const refreshQueue = async (): Promise<boolean> => {
     let jobs: QueueJob[] = [];
     try { jobs = await api.listQueue(); } catch { return false; }
+    // Failed batches are terminal, so they never appear in the queue above — show the
+    // recent ones here instead, with the reason, so a restart-interrupted batch is visible.
+    const failed = recentFailedJobs(jobs, Date.now());
+    failedList.replaceChildren(...(failed.length === 0
+      ? [h('li', {}, h('span', { class: 'hint' }, 'Không có lô nào thất bại trong 24 giờ qua.'))]
+      : failed.map((j) => h('li', {},
+        h('span', { class: 'idea', title: j.request.ideas.join(' · ') }, `${j.request.ideas[0] ?? ''}${j.request.ideas.length > 1 ? ` (+${j.request.ideas.length - 1})` : ''}`),
+        h('span', { class: 'st bad' }, 'Thất bại'),
+        h('span', { class: 'sub', title: j.error ?? '' }, `${j.error ?? 'Lô chạy lỗi.'} · ${new Date(j.finishedAt ?? j.createdAt).toLocaleString('vi-VN')}`)))));
     const active = jobs.filter((j) => j.status === 'queued' || j.status === 'running');
     if (active.length === 0) {
       queueList.replaceChildren(h('li', {}, h('span', { class: 'hint' }, 'Không có lô nào đang chờ.')));
@@ -365,6 +376,7 @@ async function batchView(): Promise<HTMLElement> {
       h('div', { class: 'row' }, estBtn, runBtn, cancelBtn), estimateBox, spendLine),
     h('div', { class: 'card' }, h('h2', {}, 'Tiến độ'), list, summary),
     h('div', { class: 'card' }, h('h2', {}, 'Hàng chờ'), h('div', { class: 'hint' }, 'Lô mới chờ sau lô đang chạy thay vì báo lỗi; trần chi tiêu được kiểm lại lúc lô bắt đầu chạy.'), queueList),
+    h('div', { class: 'card' }, h('h2', {}, 'Lô thất bại'), h('div', { class: 'hint' }, 'Lô bị gián đoạn (ví dụ máy chủ khởi động lại giữa chừng) hoặc chạy lỗi hiện ở đây kèm lý do; các mục đã chạy xong vẫn nằm trong Thư viện.'), failedList),
     h('div', { class: 'card' }, h('h2', {}, 'Chờ duyệt'), h('div', { class: 'hint' }, 'Lô webhook gửi tới chỉ nằm đây sau khi đã báo giá — chưa chạy gì cả. Duyệt thì lô vào hàng chờ, bỏ thì mất.'), pendingList, pendingMsg),
     h('div', { class: 'card' }, h('h2', {}, 'Lịch chạy'), h('div', { class: 'hint' }, 'Tới giờ, mỗi lịch chạy một công thức rồi tạo một lô đã báo giá nằm ở "Chờ duyệt" — không tự chạy, trừ khi bật "Tự chạy" cho riêng lịch đó (vẫn kiểm tra trần $10/ngày + $50/tháng). Giờ cron là giờ UTC (múi giờ của máy chủ).'),
       h('div', { class: 'grid mt12' }, field('Tên lịch', schedName), field('Công thức', schedRecipe), field('Cron (phút giờ ngày tháng thứ, UTC)', schedCron, 'vd: 0 9 * * 1 = 09:00 UTC mỗi thứ 2.'), schedIdeasField, schedPhotoField),

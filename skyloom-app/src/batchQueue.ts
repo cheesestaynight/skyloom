@@ -39,6 +39,9 @@ export interface DurableBatchQueueOptions {
 
 const STATUSES: QueueJobStatus[] = ['queued', 'running', 'done', 'failed', 'cancelled'];
 
+/** Terminal jobs are kept for a week after they end, then dropped on the next start: the queue is the live work list, not the archive (finished runs live in the Library). This also bounds queue.json — a first-frame batch used to persist its ~2 MB inline image here. */
+export const TERMINAL_JOB_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
 /**
  * Durable FIFO batch queue (step 4, replaces the 409). Approved batches wait instead of
  * failing when a batch is already running. Jobs persist in the store, so a server restart
@@ -85,6 +88,9 @@ export class DurableBatchQueue {
         changed = true;
       }
     }
+    const cutoff = now - TERMINAL_JOB_RETENTION_MS;
+    const kept = this.#jobs.filter((j) => (j.status !== 'done' && j.status !== 'failed' && j.status !== 'cancelled') || (j.finishedAt ?? j.createdAt) > cutoff);
+    if (kept.length !== this.#jobs.length) { this.#jobs = kept; changed = true; }
     if (changed) await this.#save();
     this.#pump();
   }

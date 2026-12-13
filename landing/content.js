@@ -1,4 +1,4 @@
-// Toàn bộ chữ và giá nằm ở đây. Tên thương hiệu: Skyloom. Giá và số liệu so sánh vẫn là GIỮ CHỖ, hãy thay bằng số thật.
+// Toàn bộ chữ và giá nằm ở đây. Tên thương hiệu: Skyloom. Giá đối thủ kiểm 12/12/2026 (đã gồm credit tạo video); Skyloom là phần mềm, clip tính vào tài khoản API của người dùng.
 window.CONTENT = {
   brand: "Skyloom",
   features: [
@@ -20,27 +20,27 @@ window.CONTENT = {
     { title: "Nội dung ngắn cho mạng xã hội", text: "Đổ danh sách ý tưởng vào hàng đợi và để phần mềm chạy song song, kể cả qua đêm.",
       bullets: ["Chạy cả danh sách một lượt", "Tự thử lại khi lỗi, không dừng lô", "Kho lưu kèm câu lệnh gốc để nhân bản mẫu hiệu quả"], media: "Video dọc 9:16" }
   ],
-  // ti: tỉ lệ thanh (0–100), chỉ để minh hoạ. Số liệu giá là GIỮ CHỖ, thay bằng số thật có nguồn.
+  // ti: tỉ lệ thanh (0–100) theo giá tháng. Giá đối thủ kiểm 12/12/2026, đã gồm credit tạo video.
   compare: [
-    { name: "Nền tảng X", price: "3.000.000đ/tháng", note: "Trả theo credit, mua theo gói", ti: 100 },
-    { name: "Nền tảng Y", price: "2.600.000đ/tháng", note: "Trả theo credit, mua theo gói", ti: 87 },
-    { name: "Skyloom", price: "299.000đ/tháng", note: "Trả theo phần mềm; clip tính vào tài khoản của bạn", ti: 10, chinh: true }
+    { name: "Runway Pro", price: "913.000đ/tháng", note: "2.250 credit", ti: 100 },
+    { name: "Kling Pro", price: "849.000đ/tháng", note: "3.000 credit, hết hạn theo tháng", ti: 93 },
+    { name: "Skyloom", price: "299.000đ/tháng", note: "Phần mềm; clip theo giá gốc API của bạn (~6,3k/clip Lite), không markup, không hết hạn credit", ti: 33, chinh: true }
   ],
-  compareNote: "Số liệu so sánh chỉ minh hoạ. Hãy thay bằng số có nguồn và ngày tham chiếu trước khi đăng.",
+  compareNote: "Giá đối thủ kiểm 12/12/2026, đã gồm credit tạo video. Skyloom là phần mềm: clip tính vào tài khoản API của bạn theo giá gốc, không markup, không hết hạn credit.",
   models: {
     a: { label: "Mô hình A", desc: "Hình đẹp, clip 8 giây có âm thanh, tải bản 1080p." },
     b: { label: "Mô hình B", desc: "Nhanh, nhẹ máy, chạy đều hàng trăm clip mỗi ngày." }
   },
-  // Giá theo kỳ hạn (nghìn đồng / tháng). Điều chỉnh tuỳ ý.
+  // Giá theo kỳ hạn (nghìn đồng / tháng).
   periods: [
     { id: 1, label: "1 tháng", off: "" },
-    { id: 6, label: "6 tháng", off: "−43%" },
-    { id: 12, label: "1 năm", off: "−57%" }
+    { id: 6, label: "6 tháng", off: "−20%" },
+    { id: 12, label: "1 năm", off: "−33%" }
   ],
   plans: [
-    { id: "pro", name: "Pro", price: { 1: 299, 6: 171, 12: 129 },
+    { id: "pro", name: "Pro", price: { 1: 299, 6: 239, 12: 199 },
       bullets: [[1, "Tối đa 500 ý tưởng mỗi lô"], [1, "Tải video không watermark"], [1, "Báo giá trước, trần ngân sách"], [1, "Cập nhật trong thời gian còn hạn"], [1, "Nâng video lên 1080p"], [0, "Công cụ phân tích video xu hướng"]] },
-    { id: "unlimited", name: "Unlimited", hot: true, price: { 1: 499, 6: 285, 12: 215 },
+    { id: "unlimited", name: "Unlimited", hot: true, price: { 1: 499, 6: 399, 12: 329 },
       bullets: [[1, "Không giới hạn số lô"], [1, "Mọi thứ của gói Pro"], [1, "Công cụ phân tích video xu hướng"], [1, "Tạo ảnh hàng loạt"], [1, "Hỗ trợ ưu tiên"], [1, "Nhận yêu cầu tính năng riêng"]] }
   ],
   comboOff: "20%",

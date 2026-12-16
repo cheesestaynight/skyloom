@@ -51,44 +51,44 @@ const FIELD_TYPES = ['string', 'string[]'];
 
 /** Shape/version check for one recipe file (or any object claiming to be one). Returns the problem, or undefined when the recipe is well-formed. */
 export function validateRecipe(data: unknown): string | undefined {
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return 'Công thức phải là một đối tượng JSON.';
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return 'A recipe must be a JSON object.';
   const r = data as Record<string, unknown>;
   const keys = Object.keys(r).sort().join(',');
-  if (keys !== 'defaults,description,id,input,kind,name,version') return 'Công thức có trường lạ hoặc thiếu trường (cần: id, version, name, description, kind, defaults, input).';
-  if (typeof r.id !== 'string' || !ID.test(r.id)) return 'Mã công thức chỉ gồm chữ thường, số và dấu gạch ngang (tối đa 40 ký tự).';
-  if (!Number.isInteger(r.version) || (r.version as number) < 1) return 'Phiên bản công thức phải là số nguyên từ 1 trở lên.';
-  if (typeof r.name !== 'string' || !r.name.trim() || r.name.length > 100) return 'Công thức cần tên hiển thị (tối đa 100 ký tự).';
-  if (typeof r.description !== 'string' || !r.description.trim() || r.description.length > 500) return 'Công thức cần mô tả (tối đa 500 ký tự).';
-  if (typeof r.kind !== 'string' || !KINDS.includes(r.kind as RecipeKind)) return 'Loại công thức không hợp lệ.';
+  if (keys !== 'defaults,description,id,input,kind,name,version') return 'The recipe has unknown or missing fields (needs: id, version, name, description, kind, defaults, input).';
+  if (typeof r.id !== 'string' || !ID.test(r.id)) return 'Recipe id may only contain lowercase letters, numbers and hyphens (up to 40 characters).';
+  if (!Number.isInteger(r.version) || (r.version as number) < 1) return 'Recipe version must be an integer of 1 or more.';
+  if (typeof r.name !== 'string' || !r.name.trim() || r.name.length > 100) return 'A recipe needs a display name (up to 100 characters).';
+  if (typeof r.description !== 'string' || !r.description.trim() || r.description.length > 500) return 'A recipe needs a description (up to 500 characters).';
+  if (typeof r.kind !== 'string' || !KINDS.includes(r.kind as RecipeKind)) return 'Recipe kind is not valid.';
   const d = r.defaults as Record<string, unknown> | null;
-  if (!d || typeof d !== 'object' || Array.isArray(d)) return 'Mặc định của công thức không hợp lệ.';
-  if (!Number.isFinite(d.durationSec) || (d.durationSec as number) < 1 || (d.durationSec as number) > 120) return 'Độ dài mặc định phải từ 1 đến 120 giây.';
-  if (typeof d.aspect !== 'string' || !ASPECTS.includes(d.aspect as Aspect)) return 'Tỉ lệ mặc định không hợp lệ.';
-  if (d.resolution !== '720p' && d.resolution !== '1080p') return 'Độ nét mặc định không hợp lệ.';
-  if (!Number.isFinite(d.budgetUsd) || (d.budgetUsd as number) < 0 || (d.budgetUsd as number) > 100_000) return 'Ngân sách mặc định không hợp lệ.';
-  if (d.imagesPerIdea !== undefined && (!Number.isInteger(d.imagesPerIdea) || (d.imagesPerIdea as number) < 1 || (d.imagesPerIdea as number) > 10)) return 'Số ảnh mặc định mỗi ý tưởng phải từ 1 đến 10.';
-  if (r.kind === 'image' && d.imagesPerIdea === undefined) return 'Công thức ảnh cần số ảnh mặc định mỗi ý tưởng.';
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return 'Recipe defaults are not valid.';
+  if (!Number.isFinite(d.durationSec) || (d.durationSec as number) < 1 || (d.durationSec as number) > 120) return 'Default clip length must be from 1 to 120 seconds.';
+  if (typeof d.aspect !== 'string' || !ASPECTS.includes(d.aspect as Aspect)) return 'Default aspect ratio is not valid.';
+  if (d.resolution !== '720p' && d.resolution !== '1080p') return 'Default resolution is not valid.';
+  if (!Number.isFinite(d.budgetUsd) || (d.budgetUsd as number) < 0 || (d.budgetUsd as number) > 100_000) return 'Default budget is not valid.';
+  if (d.imagesPerIdea !== undefined && (!Number.isInteger(d.imagesPerIdea) || (d.imagesPerIdea as number) < 1 || (d.imagesPerIdea as number) > 10)) return 'Default images per idea must be from 1 to 10.';
+  if (r.kind === 'image' && d.imagesPerIdea === undefined) return 'An image recipe needs a default number of images per idea.';
   const input = r.input as Record<string, unknown> | null;
-  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).join(',') !== 'fields') return 'Hợp đồng đầu vào của công thức không hợp lệ.';
-  if (!Array.isArray(input.fields) || input.fields.length === 0) return 'Công thức cần ít nhất một trường đầu vào.';
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).join(',') !== 'fields') return 'The recipe input contract is not valid.';
+  if (!Array.isArray(input.fields) || input.fields.length === 0) return 'A recipe needs at least one input field.';
   const seen = new Set<string>();
   for (const f of input.fields as unknown[]) {
-    if (!f || typeof f !== 'object' || Array.isArray(f)) return 'Trường đầu vào không hợp lệ.';
+    if (!f || typeof f !== 'object' || Array.isArray(f)) return 'An input field is not valid.';
     const field = f as Record<string, unknown>;
-    if (Object.keys(field).sort().join(',') !== 'description,name,required,type') return 'Trường đầu vào có trường lạ hoặc thiếu trường (cần: name, type, required, description).';
-    if (typeof field.name !== 'string' || !/^[a-zA-Z][a-zA-Z0-9]*$/.test(field.name)) return 'Tên trường đầu vào không hợp lệ.';
-    if (seen.has(field.name)) return `Trường đầu vào "${field.name}" bị trùng.`;
+    if (Object.keys(field).sort().join(',') !== 'description,name,required,type') return 'An input field has unknown or missing fields (needs: name, type, required, description).';
+    if (typeof field.name !== 'string' || !/^[a-zA-Z][a-zA-Z0-9]*$/.test(field.name)) return 'Input field name is not valid.';
+    if (seen.has(field.name)) return `Input field "${field.name}" is duplicated.`;
     seen.add(field.name);
-    if (typeof field.type !== 'string' || !FIELD_TYPES.includes(field.type)) return `Kiểu của trường "${field.name}" không hợp lệ.`;
-    if (typeof field.required !== 'boolean') return `Trường "${field.name}" cần ghi rõ bắt buộc hay không.`;
-    if (typeof field.description !== 'string' || !field.description.trim()) return `Trường "${field.name}" cần mô tả.`;
+    if (typeof field.type !== 'string' || !FIELD_TYPES.includes(field.type)) return `The type of field "${field.name}" is not valid.`;
+    if (typeof field.required !== 'boolean') return `Field "${field.name}" must say whether it is required.`;
+    if (typeof field.description !== 'string' || !field.description.trim()) return `Field "${field.name}" needs a description.`;
   }
   return undefined;
 }
 
 function load(json: unknown, file: string): Recipe {
   const bad = validateRecipe(json);
-  if (bad) throw new Error(`Công thức ${file} không hợp lệ: ${bad}`);
+  if (bad) throw new Error(`Recipe ${file} is not valid: ${bad}`);
   return json as Recipe;
 }
 
@@ -101,7 +101,7 @@ const RECIPES: Recipe[] = [
 {
   const ids = new Set<string>();
   for (const r of RECIPES) {
-    if (ids.has(r.id)) throw new Error(`Công thức trùng mã: ${r.id}`);
+    if (ids.has(r.id)) throw new Error(`Duplicate recipe id: ${r.id}`);
     ids.add(r.id);
   }
 }
@@ -114,14 +114,14 @@ export function getRecipe(id: string): Recipe | undefined {
 }
 
 /** The three camera angles the product-photo recipe expands one photo into. */
-export const PRODUCT_ANGLES = ['góc chính diện', 'góc ba phần tư', 'góc từ trên xuống'] as const;
+export const PRODUCT_ANGLES = ['front angle', 'three-quarter angle', 'top-down angle'] as const;
 
 function readIdeas(body: Record<string, unknown>, recipe: Recipe): { ideas: string[] } | { error: string } {
   const ideas = body.ideas;
-  if (!Array.isArray(ideas) || ideas.length === 0) return { error: 'Cần ít nhất một ý tưởng (trường "ideas").' };
-  if (ideas.length > 500) return { error: 'Tối đa 500 ý tưởng mỗi lần gọi.' };
+  if (!Array.isArray(ideas) || ideas.length === 0) return { error: 'At least one idea is needed (field "ideas").' };
+  if (ideas.length > 500) return { error: 'At most 500 ideas per call.' };
   for (const i of ideas) {
-    if (typeof i !== 'string' || !i.trim() || i.length > 2000) return { error: 'Mỗi ý tưởng cần có chữ và không quá 2000 ký tự.' };
+    if (typeof i !== 'string' || !i.trim() || i.length > 2000) return { error: 'Each idea needs text and can be at most 2000 characters.' };
   }
   return { ideas: (ideas as string[]).map((i) => i.trim()) };
 }
@@ -138,31 +138,31 @@ function base(recipe: Recipe, ideas: string[]): RecipeBatchRequest {
 /**
  * Map a webhook body to the batch the recipe runs. Unknown top-level fields are
  * rejected (they are usually n8n mapping typos). Returns the batch or the
- * Vietnamese error the webhook answers with 400. The batch still goes through
+ * error the webhook answers with 400. The batch still goes through
  * the service's validate + quote + cap check before anything is stored.
  */
 export function mapRecipeInput(recipe: Recipe, body: unknown): { request: RecipeBatchRequest } | { error: string } {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'Nội dung webhook phải là một đối tượng JSON.' };
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'The webhook body must be a JSON object.' };
   const b = body as Record<string, unknown>;
   const allowed = new Set(recipe.input.fields.map((f) => f.name));
   for (const k of Object.keys(b)) {
-    if (!allowed.has(k)) return { error: `Trường "${k}" không thuộc công thức ${recipe.id} (chỉ nhận: ${[...allowed].join(', ')}).` };
+    if (!allowed.has(k)) return { error: `Field "${k}" is not part of recipe ${recipe.id} (only accepts: ${[...allowed].join(', ')}).` };
   }
   for (const f of recipe.input.fields) {
-    if (f.required && (b[f.name] === undefined || b[f.name] === null || b[f.name] === '')) return { error: `Thiếu trường bắt buộc "${f.name}".` };
+    if (f.required && (b[f.name] === undefined || b[f.name] === null || b[f.name] === '')) return { error: `Missing required field "${f.name}".` };
   }
   if (recipe.id === 'product-photo-3-angles') {
     const photoUrl = b.photoUrl;
-    if (typeof photoUrl !== 'string' || !photoUrl) return { error: 'Thiếu trường bắt buộc "photoUrl".' };
+    if (typeof photoUrl !== 'string' || !photoUrl) return { error: 'Missing required field "photoUrl".' };
     const bad = validateReferenceImages([photoUrl]);
     if (bad) return { error: bad };
     const idea = typeof b.idea === 'string' && b.idea.trim() ? b.idea.trim() : 'product photo';
-    if (idea.length > 2000) return { error: 'Mô tả sản phẩm không quá 2000 ký tự.' };
-    const ideas = PRODUCT_ANGLES.map((angle) => `${idea} — ${angle}`);
+    if (idea.length > 2000) return { error: 'Product description can be at most 2000 characters.' };
+    const ideas = PRODUCT_ANGLES.map((angle) => `${idea}, ${angle}`);
     return { request: { ...base(recipe, ideas), referenceImages: [photoUrl] } };
   }
   const got = readIdeas(b, recipe);
   if ('error' in got) return got;
-  if (recipe.id === 'blog-post-5-clips' && got.ideas.length !== 5) return { error: 'Công thức này cần đúng 5 ý tưởng.' };
+  if (recipe.id === 'blog-post-5-clips' && got.ideas.length !== 5) return { error: 'This recipe needs exactly 5 ideas.' };
   return { request: base(recipe, got.ideas) };
 }

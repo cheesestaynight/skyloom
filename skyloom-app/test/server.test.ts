@@ -186,7 +186,7 @@ describe('api', () => {
     expect(r.draft.estimate).toMatchObject({ ok: true, total: 50_000 });
     expect(r.draft.request.expandWithText).toBe(false);
     const bad = await (await post('/api/draft', { ...body, brief: ' ' }, { cookie })).json();
-    expect(bad).toMatchObject({ ok: false, error: expect.stringContaining('dàn ý') });
+    expect(bad).toMatchObject({ ok: false, error: expect.stringContaining('brief') });
   });
 
   it('streams queue events over SSE to a logged-in client only', async () => {

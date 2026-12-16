@@ -53,22 +53,22 @@ const DATA_URI = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
  * of at most 50 MB decoded, or a public https URL (fal fetches it). Returns the error, if any.
  */
 export function validateReferenceImages(images: unknown): string | undefined {
-  if (!Array.isArray(images)) return 'Ảnh tham chiếu phải là một danh sách.';
-  if (images.length === 0) return 'Hãy chọn ít nhất một ảnh tham chiếu.';
-  if (images.length > MAX_REFERENCE_IMAGES) return `Tối đa ${MAX_REFERENCE_IMAGES} ảnh tham chiếu.`;
+  if (!Array.isArray(images)) return 'Reference images must be a list.';
+  if (images.length === 0) return 'Choose at least one reference image.';
+  if (images.length > MAX_REFERENCE_IMAGES) return `At most ${MAX_REFERENCE_IMAGES} reference images.`;
   for (const img of images) {
-    if (typeof img !== 'string' || !img) return 'Mỗi ảnh tham chiếu phải là một địa chỉ hoặc dữ liệu ảnh.';
+    if (typeof img !== 'string' || !img) return 'Each reference image must be a URL or image data.';
     const data = DATA_URI.exec(img);
     if (data) {
       const b64 = data[2]!;
       const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
-      if (Math.floor((b64.length * 3) / 4) - padding > MAX_REFERENCE_BYTES) return 'Mỗi ảnh tham chiếu tối đa 50 MB.';
+      if (Math.floor((b64.length * 3) / 4) - padding > MAX_REFERENCE_BYTES) return 'Each reference image can be at most 50 MB.';
       continue;
     }
-    if (img.startsWith('data:')) return 'Ảnh tham chiếu dạng dữ liệu phải là JPG, PNG hoặc WEBP (data:image/jpeg|png|webp;base64,...).';
+    if (img.startsWith('data:')) return 'Reference image data must be JPG, PNG or WEBP (data:image/jpeg|png|webp;base64,...).';
     let u: URL;
-    try { u = new URL(img); } catch { return 'Ảnh tham chiếu phải là địa chỉ https hoặc dữ liệu ảnh (data:image/...).'; }
-    if (u.protocol !== 'https:' || u.username || u.password) return 'Ảnh tham chiếu từ địa chỉ web phải dùng https và không chứa tài khoản/mật khẩu.';
+    try { u = new URL(img); } catch { return 'A reference image must be an https URL or image data (data:image/...).'; }
+    if (u.protocol !== 'https:' || u.username || u.password) return 'A reference image URL must use https and must not contain a username or password.';
   }
   return undefined;
 }
@@ -82,18 +82,18 @@ export const MAX_FIRST_FRAME_BYTES = 8 * 1024 * 1024;
  * (its model pages' "Files" section), so a Library image read from disk travels as a data URI.
  */
 export function validateFirstFrameImage(image: unknown): string | undefined {
-  if (typeof image !== 'string' || !image) return 'Khung hình đầu phải là một địa chỉ hoặc dữ liệu ảnh.';
+  if (typeof image !== 'string' || !image) return 'The first frame must be a URL or image data.';
   const data = DATA_URI.exec(image);
   if (data) {
     const b64 = data[2]!;
     const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
-    if (Math.floor((b64.length * 3) / 4) - padding > MAX_FIRST_FRAME_BYTES) return 'Khung hình đầu tối đa 8 MB.';
+    if (Math.floor((b64.length * 3) / 4) - padding > MAX_FIRST_FRAME_BYTES) return 'The first frame can be at most 8 MB.';
     return undefined;
   }
-  if (image.startsWith('data:')) return 'Khung hình đầu dạng dữ liệu phải là JPG, PNG hoặc WEBP (data:image/jpeg|png|webp;base64,...).';
+  if (image.startsWith('data:')) return 'First frame image data must be JPG, PNG or WEBP (data:image/jpeg|png|webp;base64,...).';
   let u: URL;
-  try { u = new URL(image); } catch { return 'Khung hình đầu phải là địa chỉ https hoặc dữ liệu ảnh (data:image/...).'; }
-  if (u.protocol !== 'https:' || u.username || u.password) return 'Khung hình đầu từ địa chỉ web phải dùng https và không chứa tài khoản/mật khẩu.';
+  try { u = new URL(image); } catch { return 'The first frame must be an https URL or image data (data:image/...).'; }
+  if (u.protocol !== 'https:' || u.username || u.password) return 'A first frame URL must use https and must not contain a username or password.';
   return undefined;
 }
 

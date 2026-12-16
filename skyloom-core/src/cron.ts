@@ -28,53 +28,53 @@ export interface CronSchedule {
 }
 
 const FIELD_DEFS = [
-  { name: 'phút', min: 0, max: 59 },
-  { name: 'giờ', min: 0, max: 23 },
-  { name: 'ngày trong tháng', min: 1, max: 31 },
-  { name: 'tháng', min: 1, max: 12 },
-  { name: 'ngày trong tuần', min: 0, max: 7 },
+  { name: 'minute', min: 0, max: 59 },
+  { name: 'hour', min: 0, max: 23 },
+  { name: 'day of month', min: 1, max: 31 },
+  { name: 'month', min: 1, max: 12 },
+  { name: 'day of week', min: 0, max: 7 },
 ] as const;
 
 function parseField(raw: string, min: number, max: number, label: string): { values: Set<number> } | { error: string } {
   const values = new Set<number>();
   const add = (v: number): string | undefined => {
-    if (!Number.isInteger(v) || v < min || v > max) return `Trường ${label} có giá trị ngoài khoảng ${min}–${max}: ${v}.`;
+    if (!Number.isInteger(v) || v < min || v > max) return `The ${label} field has a value outside the range ${min} to ${max}: ${v}.`;
     values.add(v);
     return undefined;
   };
   for (const part of raw.split(',')) {
-    if (!part) return { error: `Trường ${label} trống.` };
+    if (!part) return { error: `The ${label} field is empty.` };
     const [range, stepRaw] = part.split('/');
     let step = 1;
     if (stepRaw !== undefined) {
-      if (stepRaw === '' || !/^\d+$/.test(stepRaw)) return { error: `Bước nhảy của trường ${label} không hợp lệ: "${part}".` };
+      if (stepRaw === '' || !/^\d+$/.test(stepRaw)) return { error: `The step in the ${label} field is not valid: "${part}".` };
       step = Number(stepRaw);
-      if (step < 1) return { error: `Bước nhảy của trường ${label} phải từ 1 trở lên.` };
+      if (step < 1) return { error: `The step in the ${label} field must be 1 or more.` };
     }
     let lo: number, hi: number;
     if (range === '*') { lo = min; hi = max; }
     else if (/^\d+$/.test(range!)) { lo = hi = Number(range); }
     else {
       const m = /^(\d+)-(\d+)$/.exec(range!);
-      if (!m) return { error: `Trường ${label} không hợp lệ: "${part}".` };
+      if (!m) return { error: `The ${label} field is not valid: "${part}".` };
       lo = Number(m[1]); hi = Number(m[2]);
-      if (lo > hi) return { error: `Khoảng của trường ${label} bị ngược: "${part}".` };
+      if (lo > hi) return { error: `The range in the ${label} field is reversed: "${part}".` };
     }
-    if (lo < min || hi > max) return { error: `Trường ${label} có giá trị ngoài khoảng ${min}–${max}: "${part}".` };
+    if (lo < min || hi > max) return { error: `The ${label} field has a value outside the range ${min} to ${max}: "${part}".` };
     for (let v = lo; v <= hi; v += step) {
       const bad = add(v);
       if (bad) return { error: bad };
     }
   }
-  if (values.size === 0) return { error: `Trường ${label} trống.` };
+  if (values.size === 0) return { error: `The ${label} field is empty.` };
   return { values };
 }
 
-/** Parse a 5-field cron expression. Returns the schedule or the Vietnamese error to show the owner. */
+/** Parse a 5-field cron expression. Returns the schedule or the error to show the owner. */
 export function parseCron(expression: string): { schedule: CronSchedule } | { error: string } {
-  if (typeof expression !== 'string' || !expression.trim()) return { error: 'Cần nhập biểu thức cron (5 trường: phút giờ ngày tháng thứ).' };
+  if (typeof expression !== 'string' || !expression.trim()) return { error: 'Enter a cron expression (5 fields: minute hour day month weekday).' };
   const fields = expression.trim().split(/\s+/);
-  if (fields.length !== 5) return { error: `Cron cần đúng 5 trường (phút giờ ngày tháng thứ), nhận được ${fields.length}.` };
+  if (fields.length !== 5) return { error: `Cron needs exactly 5 fields (minute hour day month weekday), got ${fields.length}.` };
   const sets: Set<number>[] = [];
   for (let i = 0; i < 5; i++) {
     const def = FIELD_DEFS[i]!;

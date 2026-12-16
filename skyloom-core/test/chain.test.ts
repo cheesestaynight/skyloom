@@ -13,7 +13,7 @@ describe('estimateBatch for chain batches', () => {
     const e = estimateBatch(registry, { ...spec, expandWithText: true });
     expect(e.perItem).toBe(usd(0.45)); // 0.04 still + 0.40 clip + 0.01 expansion
     expect(e.total).toBe(usd(0.9));
-    expect(e.text).toMatch(/2 cặp ảnh\+video/);
+    expect(e.text).toMatch(/2 image\+video pair/);
   });
 
   it('prices the video leg against image-to-video providers only', () => {
@@ -87,12 +87,12 @@ describe('validateFirstFrameImage', () => {
     expect(validateFirstFrameImage('https://cdn.example/first.jpg')).toBeUndefined();
   });
   it('rejects other data-URI types, http URLs, credentials in the URL and oversize data', () => {
-    expect(validateFirstFrameImage('data:image/gif;base64,AAAA')).toMatch(/JPG, PNG hoặc WEBP/);
+    expect(validateFirstFrameImage('data:image/gif;base64,AAAA')).toMatch(/JPG, PNG or WEBP/);
     expect(validateFirstFrameImage('http://cdn.example/first.jpg')).toMatch(/https/);
-    expect(validateFirstFrameImage('https://user:pw@cdn.example/first.jpg')).toMatch(/không chứa tài khoản/);
-    expect(validateFirstFrameImage('not a url')).toMatch(/https hoặc dữ liệu ảnh/);
-    expect(validateFirstFrameImage(42)).toMatch(/địa chỉ hoặc dữ liệu ảnh/);
+    expect(validateFirstFrameImage('https://user:pw@cdn.example/first.jpg')).toMatch(/must not contain a username/);
+    expect(validateFirstFrameImage('not a url')).toMatch(/https URL or image data/);
+    expect(validateFirstFrameImage(42)).toMatch(/URL or image data/);
     const big = `data:image/png;base64,${'A'.repeat(Math.ceil((8 * 1024 * 1024 * 4) / 3) + 4)}`;
-    expect(validateFirstFrameImage(big)).toMatch(/tối đa 8 MB/);
+    expect(validateFirstFrameImage(big)).toMatch(/at most 8 MB/);
   });
 });

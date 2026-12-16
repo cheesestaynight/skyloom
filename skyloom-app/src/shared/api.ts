@@ -222,7 +222,7 @@ export interface Schedule {
   recipeName: string;
   /** The recipe's input body (same shape a webhook POST would carry). */
   body: Record<string, unknown>;
-  /** 5-field cron, UTC (phút giờ ngày tháng thứ). */
+  /** 5-field cron, UTC (minute hour day month weekday). */
   cron: string;
   enabled: boolean;
   /** OFF by default; only an explicit per-routine opt-in turns it on. */

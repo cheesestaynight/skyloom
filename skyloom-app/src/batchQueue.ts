@@ -83,7 +83,7 @@ export class DurableBatchQueue {
         // The batch was cut off mid-run: some items may already be saved in History. Fail it
         // explicitly instead of re-running it — a re-run would charge the finished items twice.
         j.status = 'failed';
-        j.error = 'Lô bị gián đoạn khi máy chủ khởi động lại — xem Thư viện để biết các mục đã chạy xong.';
+        j.error = 'The batch was interrupted when the server restarted. Check the Library for items that finished.';
         j.finishedAt = now;
         changed = true;
       }
@@ -111,9 +111,9 @@ export class DurableBatchQueue {
   }
 
   async cancel(id: string): Promise<{ ok: true } | { ok: false; error: string }> {
-    if (!JOB_ID_RE.test(id)) return { ok: false, error: 'Không tìm thấy lô.' };
+    if (!JOB_ID_RE.test(id)) return { ok: false, error: 'Batch not found.' };
     const job = this.#jobs.find((j) => j.id === id);
-    if (!job) return { ok: false, error: 'Không tìm thấy lô.' };
+    if (!job) return { ok: false, error: 'Batch not found.' };
     if (job.status === 'queued') {
       job.status = 'cancelled';
       job.finishedAt = this.#o.now();
@@ -125,7 +125,7 @@ export class DurableBatchQueue {
       this.#running.get(id)?.ac.abort(new Error('cancelled'));
       return { ok: true };
     }
-    return { ok: false, error: 'Lô này đã kết thúc.' };
+    return { ok: false, error: 'This batch has already finished.' };
   }
 
   /** Abort every running batch (the old single-batch Cancel button). */
@@ -136,7 +136,7 @@ export class DurableBatchQueue {
   /** Resolve when the job reaches a terminal state (done/failed/cancelled). */
   waitFor(id: string): Promise<JobCompletion> {
     const job = this.#jobs.find((j) => j.id === id);
-    if (!job) return Promise.resolve({ job: { id, createdAt: 0, status: 'failed', request: { ideas: [], durationSec: 0, aspect: '9:16', resolution: '720p', expandWithText: false, budgetUsd: 0, strategy: 'cheapest' }, estimateMicro: 0, spentMicro: 0, error: 'Không tìm thấy lô.' }, result: { ok: false, error: 'Không tìm thấy lô.' } });
+    if (!job) return Promise.resolve({ job: { id, createdAt: 0, status: 'failed', request: { ideas: [], durationSec: 0, aspect: '9:16', resolution: '720p', expandWithText: false, budgetUsd: 0, strategy: 'cheapest' }, estimateMicro: 0, spentMicro: 0, error: 'Batch not found.' }, result: { ok: false, error: 'Batch not found.' } });
     if (job.status === 'done' || job.status === 'failed' || job.status === 'cancelled') {
       return Promise.resolve({ job: { ...job }, result: this.#lastResults.get(id) });
     }
@@ -220,7 +220,7 @@ export class DurableBatchQueue {
         job.error = (e as Error).message;
       }
       job.finishedAt = this.#o.now();
-      this.#lastResults.set(job.id, { ok: false, error: job.error ?? 'Lô chạy bị lỗi ngoài ý muốn.' });
+      this.#lastResults.set(job.id, { ok: false, error: job.error ?? 'The batch failed with an unexpected error.' });
     } finally {
       this.#o.ledger.release(job.id);
       await this.#o.ledger.flush().catch(() => { /* ledger persistence must never fail a batch */ });

@@ -90,7 +90,7 @@ describe('audio add-on batches', () => {
     const e = estimateBatch(registry(), spec);
     expect(e.perItem).toBe(usd(0.48));
     expect(e.total).toBe(usd(1.44));
-    expect(e.audio).toEqual({ perItem: usd(0.08), total: usd(0.24), text: expect.stringContaining('nhạc nền Lyria') });
+    expect(e.audio).toEqual({ perItem: usd(0.08), total: usd(0.24), text: expect.stringContaining('Lyria background music') });
     expect(e.text).toBe('3 video × $0.48 ≈ $1.44');
   });
   it('without an audio provider, asking for music fails the quote instead of running silent', () => {

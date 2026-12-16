@@ -16,7 +16,7 @@ export function createDemoApi(): SkyloomApi {
   const keyStore: KeyStore = { get: async (id) => keys.get(id), set: async (id, k) => { keys.set(id, k); }, delete: async (id) => { keys.delete(id); } };
   const svc = new SkyloomService({ keys: keyStore, config, demo: true, retryBaseMs: 300, onEvent: (e) => listeners.forEach((l) => l(e)), historyReader: async () => history });
   return {
-    info: async () => ({ mode: 'demo', secureKeys: false, note: 'Chế độ chạy thử trong trình duyệt: dùng nhà cung cấp giả, không gửi gì ra ngoài, không lưu khoá.' }),
+    info: async () => ({ mode: 'demo', secureKeys: false, note: 'Demo mode in your browser: mock providers, nothing is sent out, and no keys are saved.' }),
     listProviders: () => svc.listProviders(),
     saveProvider: (p) => svc.saveProvider(p),
     removeProvider: (id) => svc.removeProvider(id),
@@ -56,7 +56,7 @@ export function createDemoApi(): SkyloomApi {
     listLibrary: (q) => svc.listLibrary(q),
     updateLibraryAsset: (runId: string, file: string, patch: LibraryAssetPatch) => svc.updateLibraryAsset(runId, file, patch),
     // Demo saves no bytes, so there is nothing to share: the web server's public /share route is the only place a link resolves.
-    shareLibraryAsset: async () => ({ ok: false as const, error: 'Chia sẻ liên kết chỉ dùng được ở chế độ web.' }),
+    shareLibraryAsset: async () => ({ ok: false as const, error: 'Share links only work in web mode.' }),
     openHistory: async () => {},
     cancel: () => svc.cancel(),
     onEvent: (cb) => { listeners.add(cb); return () => { listeners.delete(cb); }; },

@@ -9,7 +9,7 @@ export interface BatchSpec {
   video: { durationSec: number; aspect: Aspect; resolution: VideoCall['resolution'] };
   /** `image` makes one still per idea (sized from `video.aspect`) instead of a clip. `chain` makes one still per idea, then animates it into a clip. Default `video`. */
   kind?: 'video' | 'image' | 'chain';
-  /** Word used in the estimate text. Default "video" / "image" / "cặp ảnh+video". */
+  /** Word used in the estimate text. Default "video" / "image" / "image+video pair". */
   noun?: string;
   /** Turn each short idea into a detailed scene prompt with a text provider first. */
   expandWithText?: boolean;
@@ -93,14 +93,14 @@ export function estimateBatch(registry: Registry, spec: BatchSpec, strategy: Str
   const probe = spec.ideas[0] ?? '';
   const t = spec.expandWithText ? textCost(registry, probe, strategy) : 0;
   const a = audioCost(registry, spec, strategy);
-  const audioLine = spec.audio ? { perItem: a, total: a * spec.ideas.length, text: `nhạc nền Lyria: ${spec.ideas.length} bản × ${formatUsd(a)} ≈ ${formatUsd(a * spec.ideas.length)}` } : undefined;
+  const audioLine = spec.audio ? { perItem: a, total: a * spec.ideas.length, text: `Lyria background music: ${spec.ideas.length} tracks × ${formatUsd(a)} ≈ ${formatUsd(a * spec.ideas.length)}` } : undefined;
   if (spec.kind === 'chain') {
     // One still + one clip per idea, priced as one unit: the quote is the combined total, and the budget cap is checked against it.
     const image = registry.pick(imageCall(spec, probe), strategy).cost;
     const video = pickVideo(registry, spec, strategy);
     const perItem = image + video + t + a;
     const total = perItem * spec.ideas.length;
-    const noun = spec.noun ?? 'cặp ảnh+video';
+    const noun = spec.noun ?? 'image+video pair';
     return { perItem, total, text: `${spec.ideas.length} ${noun} × ${formatUsd(perItem)} ≈ ${formatUsd(total)}`, ...(audioLine ? { audio: audioLine } : {}) };
   }
   const v = pickMedia(registry, spec, strategy);
@@ -109,7 +109,7 @@ export function estimateBatch(registry: Registry, spec: BatchSpec, strategy: Str
   const total = perItem * spec.ideas.length;
   const noun = spec.noun ?? (spec.kind === 'image' ? 'image' : 'video');
   const text = n > 1
-    ? `${spec.ideas.length} ${noun} (${n} ảnh mỗi ý tưởng) × ${formatUsd(perItem)} ≈ ${formatUsd(total)}`
+    ? `${spec.ideas.length} ${noun} (${n} images per idea) × ${formatUsd(perItem)} ≈ ${formatUsd(total)}`
     : `${spec.ideas.length} ${noun} × ${formatUsd(perItem)} ≈ ${formatUsd(total)}`;
   return { perItem, total, text, ...(audioLine ? { audio: audioLine } : {}) };
 }
@@ -173,7 +173,7 @@ export async function runBatch(queue: JobQueue, spec: BatchSpec, signal?: AbortS
           const still = await queue.run(`image-${i}`, imageCall(spec, prompt), signal);
           spent += still.cost;
           const firstFrame = stillImageUrl(still);
-          if (!firstFrame) throw new Error('Ảnh tạo ra không có địa chỉ để làm khung hình đầu.');
+          if (!firstFrame) throw new Error('The generated image has no URL to use as the first frame.');
           const video = await queue.run(`video-${i}`, videoCall(spec, prompt, firstFrame), signal);
           spent += video.cost;
           return addAudio([{ idea, ok: true as const, video, prompt, image: still }]);

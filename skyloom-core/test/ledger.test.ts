@@ -28,7 +28,7 @@ describe('caps', () => {
     await l.load();
     expect(() => l.check(usd(10), T0)).not.toThrow();
     expect(() => l.check(usd(10.01), T0)).toThrow(BudgetExceededError);
-    expect(() => l.check(usd(10.01), T0)).toThrow(/ngày/);
+    expect(() => l.check(usd(10.01), T0)).toThrow(/per day/);
   });
 
   it('the month cap binds when the day still fits', async () => {
@@ -40,7 +40,7 @@ describe('caps', () => {
     await l.load();
     expect(l.spentThisMonth(T0)).toBe(usd(45));
     expect(l.spentToday(T0)).toBe(0);
-    expect(() => l.check(usd(6), T0)).toThrow(/tháng/);
+    expect(() => l.check(usd(6), T0)).toThrow(/per month/);
     expect(() => l.check(usd(5), T0)).not.toThrow();
   });
 
@@ -71,7 +71,7 @@ describe('reserve / commit / release', () => {
     await l.load();
     l.reserve('a', usd(9), T0);
     expect(l.remainingToday(T0)).toBe(usd(1));
-    expect(() => l.reserve('b', usd(1.01), T0)).toThrow(/ngày/);
+    expect(() => l.reserve('b', usd(1.01), T0)).toThrow(/per day/);
     expect(() => l.reserve('b', usd(1), T0)).not.toThrow();
     l.commit('a', usd(4), T0);
     expect(l.spentToday(T0)).toBe(usd(4));

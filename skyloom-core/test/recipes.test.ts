@@ -26,22 +26,22 @@ describe('bundled recipes', () => {
 describe('validateRecipe', () => {
   const good = (): Recipe => JSON.parse(JSON.stringify(getRecipe('idea-to-video')!)) as Recipe;
   it('rejects a bad version, kind, id, name and defaults', () => {
-    expect(validateRecipe({ ...good(), version: 0 })).toMatch(/Phiên bản/);
-    expect(validateRecipe({ ...good(), version: '1' })).toMatch(/Phiên bản/);
-    expect(validateRecipe({ ...good(), kind: 'audio' })).toMatch(/Loại công thức/);
-    expect(validateRecipe({ ...good(), id: 'Bad Id' })).toMatch(/Mã công thức/);
-    expect(validateRecipe({ ...good(), name: ' ' })).toMatch(/tên hiển thị/);
-    expect(validateRecipe({ ...good(), defaults: { ...good().defaults, durationSec: 0 } })).toMatch(/Độ dài/);
-    expect(validateRecipe({ ...good(), defaults: { ...good().defaults, aspect: '4:3' } })).toMatch(/Tỉ lệ/);
-    expect(validateRecipe({ ...good(), defaults: { ...good().defaults, budgetUsd: -1 } })).toMatch(/Ngân sách/);
+    expect(validateRecipe({ ...good(), version: 0 })).toMatch(/version/);
+    expect(validateRecipe({ ...good(), version: '1' })).toMatch(/version/);
+    expect(validateRecipe({ ...good(), kind: 'audio' })).toMatch(/Recipe kind/);
+    expect(validateRecipe({ ...good(), id: 'Bad Id' })).toMatch(/Recipe id/);
+    expect(validateRecipe({ ...good(), name: ' ' })).toMatch(/display name/);
+    expect(validateRecipe({ ...good(), defaults: { ...good().defaults, durationSec: 0 } })).toMatch(/clip length/);
+    expect(validateRecipe({ ...good(), defaults: { ...good().defaults, aspect: '4:3' } })).toMatch(/aspect ratio/);
+    expect(validateRecipe({ ...good(), defaults: { ...good().defaults, budgetUsd: -1 } })).toMatch(/budget/);
   });
   it('rejects unknown or missing fields, and an image recipe without imagesPerIdea', () => {
-    expect(validateRecipe({ ...good(), extra: 1 })).toMatch(/trường lạ/);
+    expect(validateRecipe({ ...good(), extra: 1 })).toMatch(/unknown or missing fields/);
     const { description: _d, ...noDesc } = good();
-    expect(validateRecipe(noDesc)).toMatch(/trường lạ|thiếu trường/);
+    expect(validateRecipe(noDesc)).toMatch(/unknown or missing fields/);
     const img = JSON.parse(JSON.stringify(getRecipe('idea-to-image')!)) as Recipe;
     delete (img.defaults as { imagesPerIdea?: number }).imagesPerIdea;
-    expect(validateRecipe(img)).toMatch(/số ảnh mặc định/);
+    expect(validateRecipe(img)).toMatch(/default number of images/);
     expect(validateRecipe(null)).toBeTruthy();
     expect(validateRecipe([])).toBeTruthy();
     expect(validateRecipe('idea-to-video')).toBeTruthy();
@@ -49,10 +49,10 @@ describe('validateRecipe', () => {
   it('rejects a duplicate or mistyped input field', () => {
     const r = good();
     r.input.fields.push({ ...r.input.fields[0]! });
-    expect(validateRecipe(r)).toMatch(/trùng/);
+    expect(validateRecipe(r)).toMatch(/duplicated/);
     const r2 = good();
     r2.input.fields[0]!.type = 'number';
-    expect(validateRecipe(r2)).toMatch(/Kiểu của trường/);
+    expect(validateRecipe(r2)).toMatch(/type of field/);
   });
 });
 
@@ -73,17 +73,17 @@ describe('mapRecipeInput', () => {
   it('blog-post-5-clips takes exactly 5 ideas, no more, no fewer', () => {
     const five = ['a', 'b', 'c', 'd', 'e'];
     expect(mapRecipeInput(recipe('blog-post-5-clips'), { ideas: five })).toMatchObject({ request: { mode: 'video', ideas: five } });
-    expect(mapRecipeInput(recipe('blog-post-5-clips'), { ideas: five.slice(0, 4) })).toMatchObject({ error: expect.stringContaining('đúng 5') });
-    expect(mapRecipeInput(recipe('blog-post-5-clips'), { ideas: [...five, 'f'] })).toMatchObject({ error: expect.stringContaining('đúng 5') });
+    expect(mapRecipeInput(recipe('blog-post-5-clips'), { ideas: five.slice(0, 4) })).toMatchObject({ error: expect.stringContaining('exactly 5') });
+    expect(mapRecipeInput(recipe('blog-post-5-clips'), { ideas: [...five, 'f'] })).toMatchObject({ error: expect.stringContaining('exactly 5') });
   });
   it('product-photo-3-angles expands one photo into 3 angled chain ideas with the photo as reference', () => {
     const r = mapRecipeInput(recipe('product-photo-3-angles'), { photoUrl: photo, idea: 'bình gốm men xanh' });
     expect(r).toMatchObject({ request: {
       mode: 'chain', referenceImages: [photo],
-      ideas: ['bình gốm men xanh — góc chính diện', 'bình gốm men xanh — góc ba phần tư', 'bình gốm men xanh — góc từ trên xuống'],
+      ideas: ['bình gốm men xanh, front angle', 'bình gốm men xanh, three-quarter angle', 'bình gốm men xanh, top-down angle'],
     } });
     const noIdea = mapRecipeInput(recipe('product-photo-3-angles'), { photoUrl: dataUri });
-    expect(noIdea).toMatchObject({ request: { ideas: ['product photo — góc chính diện', 'product photo — góc ba phần tư', 'product photo — góc từ trên xuống'], referenceImages: [dataUri] } });
+    expect(noIdea).toMatchObject({ request: { ideas: ['product photo, front angle', 'product photo, three-quarter angle', 'product photo, top-down angle'], referenceImages: [dataUri] } });
   });
   it('product-photo rejects a bad photo URL with the reference-image error', () => {
     expect(mapRecipeInput(recipe('product-photo-3-angles'), { photoUrl: 'http://example.com/p.jpg', idea: 'x' })).toMatchObject({ error: expect.stringContaining('https') });
@@ -93,10 +93,10 @@ describe('mapRecipeInput', () => {
   it('rejects unknown top-level fields, a non-object body, and bad ideas', () => {
     expect(mapRecipeInput(recipe('idea-to-video'), { ideas: ['a'], typo: 1 })).toMatchObject({ error: expect.stringContaining('typo') });
     expect(mapRecipeInput(recipe('idea-to-video'), { ideas: ['a'], durationSec: 5 })).toMatchObject({ error: expect.stringContaining('durationSec') });
-    expect(mapRecipeInput(recipe('idea-to-video'), ['a'])).toMatchObject({ error: expect.stringContaining('đối tượng JSON') });
-    expect(mapRecipeInput(recipe('idea-to-video'), null)).toMatchObject({ error: expect.stringContaining('đối tượng JSON') });
-    expect(mapRecipeInput(recipe('idea-to-video'), { ideas: [] })).toMatchObject({ error: expect.stringContaining('ít nhất một ý tưởng') });
-    expect(mapRecipeInput(recipe('idea-to-video'), { ideas: [''] })).toMatchObject({ error: expect.stringContaining('Mỗi ý tưởng') });
-    expect(mapRecipeInput(recipe('idea-to-video'), { ideas: [42] })).toMatchObject({ error: expect.stringContaining('Mỗi ý tưởng') });
+    expect(mapRecipeInput(recipe('idea-to-video'), ['a'])).toMatchObject({ error: expect.stringContaining('JSON object') });
+    expect(mapRecipeInput(recipe('idea-to-video'), null)).toMatchObject({ error: expect.stringContaining('JSON object') });
+    expect(mapRecipeInput(recipe('idea-to-video'), { ideas: [] })).toMatchObject({ error: expect.stringContaining('At least one idea') });
+    expect(mapRecipeInput(recipe('idea-to-video'), { ideas: [''] })).toMatchObject({ error: expect.stringContaining('Each idea') });
+    expect(mapRecipeInput(recipe('idea-to-video'), { ideas: [42] })).toMatchObject({ error: expect.stringContaining('Each idea') });
   });
 });

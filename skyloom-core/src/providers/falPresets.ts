@@ -151,9 +151,9 @@ export const presetCanPrice = (p: FalPreset, model: string, extra?: Record<strin
     presetUsdPerSecond(p, model, { ...extra, generate_audio: true }, r) !== undefined &&
     presetUsdPerSecond(p, model, { ...extra, generate_audio: false }, r) !== undefined);
 
-/** Human-readable duration allowance, e.g. "4, 6 or 8" for discrete sets, "3–15" for ranges. */
+/** Human-readable duration allowance, e.g. "4, 6 or 8" for discrete sets, "3 to 15" for ranges. */
 export function presetDurationText(p: FalPreset, or = 'or'): string {
-  return p.durations ? p.durations.join(', ').replace(/, ([^,]*)$/, ` ${or} $1`) : `${p.seconds[0]}–${p.seconds[1]}`;
+  return p.durations ? p.durations.join(', ').replace(/, ([^,]*)$/, ` ${or} $1`) : `${p.seconds[0]} to ${p.seconds[1]}`;
 }
 
 /** Why this preset cannot serve this call, or undefined when it can. Purely local: no request is sent. */
@@ -162,7 +162,7 @@ export function presetUnservable(p: FalPreset, c: VideoCall): string | undefined
   if (p.durations) {
     if (!Number.isInteger(d) || !p.durations.includes(d)) return `${p.label} accepts ${presetDurationText(p)} seconds, got ${d}.`;
   } else if (!Number.isInteger(d) || d < p.seconds[0] || d > p.seconds[1]) {
-    return `${p.label} accepts ${p.seconds[0]}–${p.seconds[1]} whole seconds, got ${d}.`;
+    return `${p.label} accepts ${p.seconds[0]} to ${p.seconds[1]} whole seconds, got ${d}.`;
   }
   if (p.textToVideoOnly && c.imageUrl) return `${p.label} is text-to-video only; image-to-video arrives in step 3.`;
   if (p.imageToVideoOnly && !c.imageUrl) return `${p.label} is image-to-video only; it needs a first frame.`;

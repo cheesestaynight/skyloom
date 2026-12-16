@@ -25,16 +25,16 @@ export function createWebApi(): SkyloomApi {
       const started = await fetch('/api/run', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-requested-with': 'skyloom' }, body: JSON.stringify(r) });
       if (started.status === 401) { location.replace('/login'); return new Promise<never>(() => {}); }
       const body = (await started.json()) as { job?: { id?: string }; error?: string };
-      if (!started.ok) return { error: body.error ?? 'Không bắt đầu được lô.' };
+      if (!started.ok) return { error: body.error ?? 'Could not start the batch.' };
       const jobId = body.job?.id;
-      if (!jobId) return { error: 'Không bắt đầu được lô.' };
+      if (!jobId) return { error: 'Could not start the batch.' };
       // The batch runs on the server, possibly behind earlier batches — wait by polling the queue.
       for (;;) {
         await sleep(1500);
         const jobs = await get<QueueJob[]>('/api/queue');
         const job = jobs.find((j) => j.id === jobId);
-        if (!job) return { error: 'Lô chạy không còn trên máy chủ (máy chủ có thể đã khởi động lại).' };
-        if (job.status === 'failed') return { error: job.error ?? 'Lô chạy lỗi.' };
+        if (!job) return { error: 'The batch is no longer on the server (the server may have restarted).' };
+        if (job.status === 'failed') return { error: job.error ?? 'The batch failed.' };
         if (job.status === 'cancelled') return { items: [], spentMicro: job.spentMicro, cancelled: true };
         if (job.status === 'done') {
           // Prefer the live outcome (full item detail); fall back to the History entry.

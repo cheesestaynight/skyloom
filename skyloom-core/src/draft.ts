@@ -63,6 +63,6 @@ export async function draftIdeas(registry: Registry, brief: string, count: numbe
     signal ?? new AbortController().signal,
   );
   const ideas = parseDraftIdeas(out.text ?? '', count);
-  if (ideas.length === 0) throw new Error('LLM không trả về ý tưởng nào — thử lại với dàn ý rõ hơn.');
+  if (ideas.length === 0) throw new Error('The LLM returned no ideas. Try again with a clearer brief.');
   return ideas;
 }

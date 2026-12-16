@@ -155,8 +155,8 @@ describe('fal video provider', () => {
   it('validates: price is required, kind is checked, empty address means the https default', () => {
     expect(validateProvider(fal())).toBeUndefined();
     const { usdPerSecond: _omit, ...noPrice } = fal();
-    expect(validateProvider(noPrice)).toMatch(/giá mỗi giây/);
-    expect(validateProvider(fal({ kind: 'nope' as any }))).toMatch(/Loại/);
+    expect(validateProvider(noPrice)).toMatch(/price per second/);
+    expect(validateProvider(fal({ kind: 'nope' as any }))).toMatch(/Provider type/);
     expect(validateProvider(fal({ baseUrl: 'http://example.com' }))).toMatch(/https/);
     expect(validateProvider(fal({ extraInput: [] as any }))).toMatch(/JSON/);
   });
@@ -165,7 +165,7 @@ describe('fal video provider', () => {
     const { usdPerSecond: _u, ...base } = fal();
     const wan = { ...base, preset: 'wan-v2.7', model: 'fal-ai/wan/v2.7/text-to-video' };
     expect(validateProvider(wan)).toBeUndefined();
-    expect(validateProvider({ ...wan, model: 'fal-ai/wan/v2.7/other' })).toMatch(/giá/);
+    expect(validateProvider({ ...wan, model: 'fal-ai/wan/v2.7/other' })).toMatch(/price/);
     const kling = { ...base, preset: 'kling-v3-standard', model: 'fal-ai/kling-video/v3/standard/text-to-video' };
     expect(validateProvider(kling)).toBeUndefined();
     // Audio-on Kling is priced from the preset ($0.126/s), so no manual price is needed for it either.
@@ -244,12 +244,12 @@ describe('fal video provider', () => {
   });
 
   it('presets: rejects unknown ids and refuses a clip length the model cannot make, before spending anything', async () => {
-    expect(validateProvider(fal({ preset: 'nope' }))).toMatch(/Mẫu/);
+    expect(validateProvider(fal({ preset: 'nope' }))).toMatch(/preset/);
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     await s.saveProvider(fal({ preset: 'kling-v3-standard' }));
-    expect(await s.estimate(req({ durationSec: 2 }))).toMatchObject({ ok: false, error: expect.stringContaining('3–15') });
-    expect(await s.run(req({ durationSec: 20 }))).toMatchObject({ error: expect.stringContaining('3–15') });
+    expect(await s.estimate(req({ durationSec: 2 }))).toMatchObject({ ok: false, error: expect.stringContaining('3 to 15') });
+    expect(await s.run(req({ durationSec: 20 }))).toMatchObject({ error: expect.stringContaining('3 to 15') });
     expect(await s.estimate(req({ durationSec: 8 }))).toMatchObject({ ok: true });
   });
 });
@@ -263,7 +263,7 @@ describe('veo video provider', () => {
   it('listed prices need no price; wrong model needs one; silent extraInput is still listed', async () => {
     expect(validateProvider(lite())).toBeUndefined();
     expect(validateProvider(fast())).toBeUndefined();
-    expect(validateProvider(lite({ model: 'fal-ai/veo3.1/other' }))).toMatch(/giá/);
+    expect(validateProvider(lite({ model: 'fal-ai/veo3.1/other' }))).toMatch(/price/);
     expect(validateProvider(lite({ extraInput: { generate_audio: false } }))).toBeUndefined();
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
@@ -276,8 +276,8 @@ describe('veo video provider', () => {
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     await s.saveProvider(lite());
-    expect(await s.estimate(req({ durationSec: 5 }))).toMatchObject({ ok: false, error: expect.stringContaining('4, 6 hoặc 8 giây') });
-    expect(await s.run(req({ durationSec: 5 }))).toMatchObject({ error: expect.stringContaining('4, 6 hoặc 8 giây') });
+    expect(await s.estimate(req({ durationSec: 5 }))).toMatchObject({ ok: false, error: expect.stringContaining('4, 6 or 8 seconds') });
+    expect(await s.run(req({ durationSec: 5 }))).toMatchObject({ error: expect.stringContaining('4, 6 or 8 seconds') });
     expect(await s.estimate(req({ aspect: '1:1' }))).toMatchObject({ ok: false, error: expect.stringContaining('9:16') });
     expect(await s.estimate(req({ durationSec: 8 }))).toMatchObject({ ok: true });
     await s.saveProvider(kling());
@@ -346,8 +346,8 @@ describe('gemini omni video provider', () => {
   it('validates and stores defaults: no model needed, price required, fixedSeconds positive', async () => {
     expect(validateProvider(omni())).toBeUndefined();
     const { usdPerSecond: _u, ...noPrice } = omni();
-    expect(validateProvider(noPrice)).toMatch(/giá mỗi giây/);
-    expect(validateProvider(omni({ fixedSeconds: 0 }))).toMatch(/lớn hơn 0/);
+    expect(validateProvider(noPrice)).toMatch(/price per second/);
+    expect(validateProvider(omni({ fixedSeconds: 0 }))).toMatch(/greater than 0/);
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     expect((await s.saveProvider(omni())).ok).toBe(true);
@@ -383,12 +383,12 @@ describe('gemini omni video provider', () => {
     expect(await s.estimate(req({ aspect: '1:1' }))).toMatchObject({ ok: false, error: expect.stringContaining('9:16') });
   });
 
-  it('refuses a clip length Omni cannot make (3–15 s) when Omni is the only video provider', async () => {
+  it('refuses a clip length Omni cannot make (3 to 15 s) when Omni is the only video provider', async () => {
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     await s.saveProvider(omni());
-    expect(await s.estimate(req({ durationSec: 2 }))).toMatchObject({ ok: false, error: expect.stringContaining('3–15') });
-    expect(await s.run(req({ durationSec: 20 }))).toMatchObject({ error: expect.stringContaining('3–15') });
+    expect(await s.estimate(req({ durationSec: 2 }))).toMatchObject({ ok: false, error: expect.stringContaining('3 to 15') });
+    expect(await s.run(req({ durationSec: 20 }))).toMatchObject({ error: expect.stringContaining('3 to 15') });
     expect(await s.estimate(req({ durationSec: 8 }))).toMatchObject({ ok: true });
   });
 
@@ -401,7 +401,7 @@ describe('gemini omni video provider', () => {
     await s.saveProvider(omni({ baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }));
     const out = await s.run(req({ ideas: ['a'] }));
     if ('error' in out) throw new Error(out.error);
-    expect(out.items[0]).toMatchObject({ ok: true, downloadError: expect.stringContaining('không có nơi lưu') });
+    expect(out.items[0]).toMatchObject({ ok: true, downloadError: expect.stringContaining('nowhere to save it') });
   });
 });
 
@@ -414,7 +414,7 @@ describe('fal image provider', () => {
     expect(validateProvider(image())).toBeUndefined();
     expect(validateProvider(image({ model: 'vendor/other' }))).toMatch(/megapixel/);
     expect(validateProvider(image({ model: 'vendor/other', usdPerMegapixel: 0.01 }))).toBeUndefined();
-    expect(validateProvider(image({ usdPerMegapixel: -1 }))).toMatch(/không hợp lệ/);
+    expect(validateProvider(image({ usdPerMegapixel: -1 }))).toMatch(/not valid/);
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     expect((await s.saveProvider(image())).ok).toBe(true);
@@ -445,7 +445,7 @@ describe('fal image provider', () => {
     const r = req({ mode: 'image', ideas: ['núi', 'biển'], durationSec: 1, aspect: '9:16', budgetUsd: 0.05 });
     const est = await s.estimate(r);
     expect(est).toMatchObject({ ok: true, perItem: Math.round(0.576 * 1.024 * 0.003 * 1e6) });
-    expect((est as any).text).toContain('2 ảnh');
+    expect((est as any).text).toContain('2 image');
     const out = await s.run(r);
     if ('error' in out) throw new Error(out.error);
     expect(out.items.map((i) => [i.ok, i.provider, i.mediaUrl])).toEqual([[true, 'fal-img', 'https://cdn.example/i.png'], [true, 'fal-img', 'https://cdn.example/i.png']]);
@@ -464,9 +464,9 @@ describe('fal nano banana provider', () => {
   it('listed models need no price; another model does; defaults are stored and the key is not', async () => {
     expect(validateProvider(nano())).toBeUndefined();
     expect(validateProvider(nano({ model: 'fal-ai/nano-banana-pro' }))).toBeUndefined();
-    expect(validateProvider(nano({ model: 'vendor/other' }))).toMatch(/mỗi ảnh/);
+    expect(validateProvider(nano({ model: 'vendor/other' }))).toMatch(/per image/);
     expect(validateProvider(nano({ model: 'vendor/other', usdPerImage: 0.02 }))).toBeUndefined();
-    expect(validateProvider(nano({ usdPerImage: -1 }))).toMatch(/không hợp lệ/);
+    expect(validateProvider(nano({ usdPerImage: -1 }))).toMatch(/not valid/);
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     expect((await s.saveProvider(nano())).ok).toBe(true);
@@ -475,12 +475,12 @@ describe('fal nano banana provider', () => {
   });
 
   it('batch validation bounds the count and the reference images', () => {
-    expect(validateBatch(req({ mode: 'image', imagesPerIdea: 0 }))).toMatch(/1 đến 10/);
-    expect(validateBatch(req({ mode: 'image', imagesPerIdea: 11 }))).toMatch(/1 đến 10/);
+    expect(validateBatch(req({ mode: 'image', imagesPerIdea: 0 }))).toMatch(/1 to 10/);
+    expect(validateBatch(req({ mode: 'image', imagesPerIdea: 11 }))).toMatch(/1 to 10/);
     expect(validateBatch(req({ mode: 'image', imagesPerIdea: 10 }))).toBeUndefined();
     expect(validateBatch(req({ mode: 'image', referenceImages: ['data:image/gif;base64,AAAA'] }))).toMatch(/JPG, PNG/);
     expect(validateBatch(req({ mode: 'image', referenceImages: [smallPng] }))).toBeUndefined();
-    expect(validateBatch(req({ referenceImages: [smallPng] }))).toMatch(/lô ảnh/);
+    expect(validateBatch(req({ referenceImages: [smallPng] }))).toMatch(/image batches/);
   });
 
   it('image mode: quotes per image × count, runs N images per idea, edit endpoint with references', async () => {
@@ -505,7 +505,7 @@ describe('fal nano banana provider', () => {
     const r = req({ mode: 'image', ideas: ['mèo', 'chó'], durationSec: 1, aspect: '1:1', budgetUsd: 10, imagesPerIdea: 3, referenceImages: [smallPng] });
     const est = await s.estimate(r);
     expect(est).toMatchObject({ ok: true, perItem: Math.round(0.0398 * 3 * 1e6), total: Math.round(0.0398 * 3 * 2 * 1e6) });
-    expect((est as any).text).toContain('3 ảnh mỗi ý tưởng');
+    expect((est as any).text).toContain('3 images per idea');
     const out = await s.run(r);
     if ('error' in out) throw new Error(out.error);
     expect(out.items).toHaveLength(6);
@@ -523,14 +523,14 @@ describe('chain batches (step 3)', () => {
 
   it('validates the new request shapes', () => {
     const ref = { runId: '2026-12-04T10-00-00-000Z', file: 'images/001.png' };
-    expect(validateBatch(req({ mode: 'chain', firstFrameRef: ref }))).toMatch(/tự tạo ảnh đầu/);
-    expect(validateBatch(req({ mode: 'chain', firstFrameImage: png }))).toMatch(/tự tạo ảnh đầu/);
-    expect(validateBatch(req({ mode: 'image', firstFrameRef: ref }))).toMatch(/chỉ dùng cho lô video/);
-    expect(validateBatch(req({ firstFrameImage: png, firstFrameRef: ref }))).toMatch(/Chỉ chọn một khung hình đầu/);
-    expect(validateBatch(req({ firstFrameRef: { runId: 'nope', file: 'images/001.png' } }))).toMatch(/không hợp lệ/);
-    expect(validateBatch(req({ firstFrameRef: { runId: ref.runId, file: '../../etc/passwd' } }))).toMatch(/không hợp lệ/);
-    expect(validateBatch(req({ firstFrameRef: { runId: ref.runId, file: 'videos/001.mp4' } }))).toMatch(/không hợp lệ/);
-    expect(validateBatch(req({ firstFrameImage: 'data:image/gif;base64,AAAA' }))).toMatch(/JPG, PNG hoặc WEBP/);
+    expect(validateBatch(req({ mode: 'chain', firstFrameRef: ref }))).toMatch(/creates its own first image/);
+    expect(validateBatch(req({ mode: 'chain', firstFrameImage: png }))).toMatch(/creates its own first image/);
+    expect(validateBatch(req({ mode: 'image', firstFrameRef: ref }))).toMatch(/only for video batches/);
+    expect(validateBatch(req({ firstFrameImage: png, firstFrameRef: ref }))).toMatch(/Choose only one first frame/);
+    expect(validateBatch(req({ firstFrameRef: { runId: 'nope', file: 'images/001.png' } }))).toMatch(/not valid/);
+    expect(validateBatch(req({ firstFrameRef: { runId: ref.runId, file: '../../etc/passwd' } }))).toMatch(/not valid/);
+    expect(validateBatch(req({ firstFrameRef: { runId: ref.runId, file: 'videos/001.mp4' } }))).toMatch(/not valid/);
+    expect(validateBatch(req({ firstFrameImage: 'data:image/gif;base64,AAAA' }))).toMatch(/JPG, PNG or WEBP/);
     expect(validateBatch(req({ firstFrameRef: ref }))).toBeUndefined();
     expect(validateBatch(req({ mode: 'chain', referenceImages: [png] }))).toBeUndefined();
   });
@@ -540,7 +540,7 @@ describe('chain batches (step 3)', () => {
     const s = new SkyloomService({ keys: m.keyStore, config: m.config, demo: true, demoDelayMs: 1, retryBaseMs: 1 });
     const est = await s.estimate(req({ mode: 'chain', ideas: ['a', 'b'] }));
     expect(est).toMatchObject({ ok: true, perItem: 100_000, total: 200_000 }); // 2 × ($0.05 still + $0.05 clip)
-    expect((est as any).text).toMatch(/cặp ảnh\+video/);
+    expect((est as any).text).toMatch(/image\+video pair/);
     const out = await s.run(req({ mode: 'chain', ideas: ['a', 'b'] }));
     if ('error' in out) throw new Error(out.error);
     expect(out.items.every((i) => i.ok)).toBe(true);
@@ -564,8 +564,8 @@ describe('chain batches (step 3)', () => {
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     await s.saveProvider(liteT2v());
-    expect(await s.estimate(req({ mode: 'chain', ideas: ['a'] }))).toMatchObject({ ok: false, error: expect.stringContaining('nhận khung hình đầu') });
-    expect(await s.run(req({ mode: 'chain', ideas: ['a'] }))).toMatchObject({ error: expect.stringContaining('nhận khung hình đầu') });
+    expect(await s.estimate(req({ mode: 'chain', ideas: ['a'] }))).toMatchObject({ ok: false, error: expect.stringContaining('accepts a first frame') });
+    expect(await s.run(req({ mode: 'chain', ideas: ['a'] }))).toMatchObject({ error: expect.stringContaining('accepts a first frame') });
   });
 
   it('an image-to-video preset quotes the chain and shows its price in the breakdown', async () => {
@@ -582,7 +582,7 @@ describe('chain batches (step 3)', () => {
     await s.saveProvider(liteT2v());
     const plain = await s.estimate(req({ ideas: ['a'], durationSec: 8, resolution: '720p' }));
     const plainBd = (plain as any).breakdown;
-    expect(plainBd.find((r: any) => r.provider === 'veo-i2v').unavailable).toMatch(/cần khung hình đầu/);
+    expect(plainBd.find((r: any) => r.provider === 'veo-i2v').unavailable).toMatch(/needs a first frame/);
     expect(plainBd.find((r: any) => r.provider === 'veo-t2v').unavailable).toBeUndefined();
   });
 
@@ -590,7 +590,7 @@ describe('chain batches (step 3)', () => {
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     await s.saveProvider(liteI2v());
-    expect(await s.estimate(req({ mode: 'chain', ideas: ['a'] }))).toMatchObject({ ok: false, error: expect.stringContaining('Chưa có nhà cung cấp') });
+    expect(await s.estimate(req({ mode: 'chain', ideas: ['a'] }))).toMatchObject({ ok: false, error: expect.stringContaining('No provider') });
   });
 });
 
@@ -631,8 +631,8 @@ describe('first frame from a Library image (step 3)', () => {
 
   it('without a reader (demo mode) a reference fails with a clear error and spends nothing', async () => {
     const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()), demo: true, demoDelayMs: 1, retryBaseMs: 1 });
-    expect(await s.estimate(req({ ideas: ['a'], firstFrameRef: ref }))).toMatchObject({ ok: false, error: expect.stringContaining('không đọc được ảnh đã lưu') });
-    expect(await s.run(req({ ideas: ['a'], firstFrameRef: ref }))).toMatchObject({ error: expect.stringContaining('không đọc được ảnh đã lưu') });
+    expect(await s.estimate(req({ ideas: ['a'], firstFrameRef: ref }))).toMatchObject({ ok: false, error: expect.stringContaining('cannot read saved images') });
+    expect(await s.run(req({ ideas: ['a'], firstFrameRef: ref }))).toMatchObject({ error: expect.stringContaining('cannot read saved images') });
   });
 
   it('a reader failure is reported, not retried as a generation', async () => {
@@ -669,7 +669,7 @@ describe('durable queue + spend ledger (step 4)', () => {
     const enq = await s.enqueue(req({ ideas: ['a'] }));
     expect(enq.ok).toBe(false);
     if (enq.ok) throw new Error('should have failed');
-    expect(enq.error).toMatch(/10.*ngày|ngày.*10/);
+    expect(enq.error).toMatch(/\$10 per day/);
   });
 
   it('the month cap blocks an enqueue at $50/month even when today has room', async () => {
@@ -678,7 +678,7 @@ describe('durable queue + spend ledger (step 4)', () => {
     const enq = await s.enqueue(req({ ideas: ['a'] }));
     expect(enq.ok).toBe(false);
     if (enq.ok) throw new Error('should have failed');
-    expect(enq.error).toMatch(/50.*tháng|tháng.*50/);
+    expect(enq.error).toMatch(/\$50 per month/);
   });
 
   it('spend() reports today + this month after a demo batch', async () => {
@@ -721,7 +721,7 @@ describe('durable queue + spend ledger (step 4)', () => {
     const jobs = await s.listQueue();
     const interrupted = jobs.find((j) => j.id === runningJob.id)!;
     expect(interrupted.status).toBe('failed');
-    expect(interrupted.error).toMatch(/khởi động lại/);
+    expect(interrupted.error).toMatch(/server restarted/);
     const wasQueued = jobs.find((j) => j.id === queuedJob.id)!;
     expect(['failed', 'done']).toContain(wasQueued.status);
   });
@@ -774,28 +774,28 @@ describe('chat draft (step 5)', () => {
 
   it('without any provider, says a media provider is needed first', async () => {
     const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()) });
-    expect(await s.draftBatch(draft())).toMatchObject({ ok: false, error: expect.stringContaining('nhà cung cấp') });
+    expect(await s.draftBatch(draft())).toMatchObject({ ok: false, error: expect.stringContaining('provider') });
   });
 
   it('with a video provider but no text provider, says a text provider is needed', async () => {
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     await s.saveProvider({ id: 'fal-v', label: 'v', kind: 'fal-video', baseUrl: '', model: 'v/m', usdPerSecond: 0.1, apiKey: 'x' });
-    expect(await s.draftBatch(draft())).toMatchObject({ ok: false, error: expect.stringContaining('nhà cung cấp chữ') });
+    expect(await s.draftBatch(draft())).toMatchObject({ ok: false, error: expect.stringContaining('text provider') });
   });
 
   it('with a text provider but no video provider, refuses before spending a draft call', async () => {
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     await s.saveProvider(prov());
-    expect(await s.draftBatch(draft())).toMatchObject({ ok: false, error: expect.stringContaining('nhà cung cấp') });
+    expect(await s.draftBatch(draft())).toMatchObject({ ok: false, error: expect.stringContaining('provider') });
   });
 
   it('a chain draft needs an image provider too', async () => {
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     await s.saveProvider(prov());
-    expect(await s.draftBatch(draft({ mode: 'chain' }))).toMatchObject({ ok: false, error: expect.stringContaining('nhà cung cấp') });
+    expect(await s.draftBatch(draft({ mode: 'chain' }))).toMatchObject({ ok: false, error: expect.stringContaining('provider') });
   });
 
   it('drafts ideas from the text provider and quotes them like a batch', async () => {
@@ -830,7 +830,7 @@ describe('chat draft (step 5)', () => {
     ledger.data.entries.push({ at: now, amount: usd(9.96) });
     const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()), demo: true, demoDelayMs: 1, retryBaseMs: 1, ledger, now: () => now });
     const r = await s.draftBatch(draft({ count: 3 })); // the mock drafts 1 idea × $0.05, only $0.04 left today
-    expect(r).toMatchObject({ ok: false, error: expect.stringContaining('$10/ngày') });
+    expect(r).toMatchObject({ ok: false, error: expect.stringContaining('$10 per day') });
   });
 
   it('an approved draft enqueues through the normal queue path', async () => {
@@ -908,7 +908,7 @@ describe('recipes + webhook pending (step 6)', () => {
     const r = await s.createPending('idea-to-video', { ideas: ['a', 'b'] });
     expect(r.ok).toBe(true);
     if (!r.ok) throw new Error('expected ok');
-    expect(r.pending).toMatchObject({ recipeId: 'idea-to-video', recipeName: 'Ý tưởng → Video', source: 'webhook' });
+    expect(r.pending).toMatchObject({ recipeId: 'idea-to-video', recipeName: 'Idea → Video', source: 'webhook' });
     expect(r.pending.id).toMatch(/^p-/);
     expect(r.pending.request).toMatchObject({ mode: 'chain', ideas: ['a', 'b'] });
     expect(r.pending.estimate).toMatchObject({ ok: true, total: 200_000 }); // 2 × ($0.05 still + $0.05 video)
@@ -922,13 +922,13 @@ describe('recipes + webhook pending (step 6)', () => {
     const blog = await s.createPending('blog-post-5-clips', { ideas: ['a', 'b', 'c', 'd', 'e'] });
     expect(blog.ok).toBe(true);
     if (blog.ok) expect(blog.pending.estimate).toMatchObject({ ok: true, total: 250_000 }); // 5 × $0.05 video
-    expect(await s.createPending('blog-post-5-clips', { ideas: ['a', 'b', 'c', 'd'] })).toMatchObject({ ok: false, error: expect.stringContaining('đúng 5') });
+    expect(await s.createPending('blog-post-5-clips', { ideas: ['a', 'b', 'c', 'd'] })).toMatchObject({ ok: false, error: expect.stringContaining('exactly 5') });
     const angles = await s.createPending('product-photo-3-angles', { photoUrl: photo, idea: 'bình gốm' });
     expect(angles.ok).toBe(true);
     if (angles.ok) {
       expect(angles.pending.request).toMatchObject({
         mode: 'chain', referenceImages: [photo],
-        ideas: ['bình gốm — góc chính diện', 'bình gốm — góc ba phần tư', 'bình gốm — góc từ trên xuống'],
+        ideas: ['bình gốm, front angle', 'bình gốm, three-quarter angle', 'bình gốm, top-down angle'],
       });
       expect(angles.pending.estimate).toMatchObject({ ok: true, total: 300_000 }); // 3 × $0.10 chain
     }
@@ -944,9 +944,9 @@ describe('recipes + webhook pending (step 6)', () => {
 
   it('refuses an unknown recipe, unknown body fields and a bad photo URL', async () => {
     const s = demo();
-    expect(await s.createPending('no-such-recipe', { ideas: ['a'] })).toMatchObject({ ok: false, error: expect.stringContaining('Không tìm thấy công thức') });
+    expect(await s.createPending('no-such-recipe', { ideas: ['a'] })).toMatchObject({ ok: false, error: expect.stringContaining('Recipe not found') });
     expect(await s.createPending('idea-to-video', { ideas: ['a'], typo: 1 })).toMatchObject({ ok: false, error: expect.stringContaining('typo') });
-    expect(await s.createPending('idea-to-video', { ideas: [] })).toMatchObject({ ok: false, error: expect.stringContaining('ít nhất một ý tưởng') });
+    expect(await s.createPending('idea-to-video', { ideas: [] })).toMatchObject({ ok: false, error: expect.stringContaining('At least one idea') });
     expect(await s.createPending('product-photo-3-angles', { photoUrl: 'http://example.com/p.jpg' })).toMatchObject({ ok: false, error: expect.stringContaining('https') });
     expect(await s.listPending()).toEqual([]);
   });
@@ -984,7 +984,7 @@ describe('recipes + webhook pending (step 6)', () => {
   it('the trigger-time cap check refuses a quote that breaks $10/day', async () => {
     const s = demo({ ledger: await seededLedger([{ at: today(), amount: usd(9.96) }]), now: () => today() });
     const r = await s.createPending('idea-to-video', { ideas: ['a'] }); // $0.10 quote, only $0.04 left today
-    expect(r).toMatchObject({ ok: false, error: expect.stringContaining('$10/ngày') });
+    expect(r).toMatchObject({ ok: false, error: expect.stringContaining('$10 per day') });
     expect(await s.listPending()).toEqual([]);
   });
 
@@ -996,7 +996,7 @@ describe('recipes + webhook pending (step 6)', () => {
     const spent = await s.run(req({ ideas: ['a', 'b', 'c'] })); // 3 × $0.05 video: today is now spent in full
     if ('error' in spent) throw new Error(spent.error);
     expect((await s.spend()).spentToday).toBe(10_000_000);
-    expect(await s.approvePending(r.pending.id)).toMatchObject({ ok: false, error: expect.stringContaining('$10/ngày') });
+    expect(await s.approvePending(r.pending.id)).toMatchObject({ ok: false, error: expect.stringContaining('$10 per day') });
     expect(await s.listPending()).toHaveLength(1); // still there for a later retry or a reject
     expect((await s.listQueue()).filter((j) => j.request.ideas.includes('a') && j.status === 'queued')).toEqual([]);
   });
@@ -1026,9 +1026,9 @@ describe('audio add-on: Lyria music bed (step 9)', () => {
 
   it('listed model needs no price; another model does; defaults are stored and the key is not', async () => {
     expect(validateProvider(lyria())).toBeUndefined();
-    expect(validateProvider(lyria({ model: 'vendor/other' }))).toMatch(/mỗi bản nhạc/);
+    expect(validateProvider(lyria({ model: 'vendor/other' }))).toMatch(/per track/);
     expect(validateProvider(lyria({ model: 'vendor/other', usdPerAudio: 0.04 }))).toBeUndefined();
-    expect(validateProvider(lyria({ usdPerAudio: -1 }))).toMatch(/không hợp lệ/);
+    expect(validateProvider(lyria({ usdPerAudio: -1 }))).toMatch(/not valid/);
     const m = memory();
     const s = new SkyloomService({ keys: m.keyStore, config: m.config });
     expect((await s.saveProvider(lyria())).ok).toBe(true);
@@ -1037,9 +1037,9 @@ describe('audio add-on: Lyria music bed (step 9)', () => {
   });
 
   it('batch validation: music needs a brief, and only video/chain batches take it', () => {
-    expect(validateBatch(req({ audio: { prompt: ' ' } }))).toMatch(/mô tả ngắn/);
-    expect(validateBatch(req({ audio: { prompt: 'x'.repeat(2001) } }))).toMatch(/mô tả ngắn/);
-    expect(validateBatch(req({ mode: 'image', audio: { prompt: 'nhạc vui' } }))).toMatch(/chỉ dùng cho lô video/);
+    expect(validateBatch(req({ audio: { prompt: ' ' } }))).toMatch(/short description/);
+    expect(validateBatch(req({ audio: { prompt: 'x'.repeat(2001) } }))).toMatch(/short description/);
+    expect(validateBatch(req({ mode: 'image', audio: { prompt: 'nhạc vui' } }))).toMatch(/only for video batches/);
     expect(validateBatch(req({ audio: { prompt: 'nhạc vui' } }))).toBeUndefined();
     expect(validateBatch(req({ mode: 'chain', audio: { prompt: 'nhạc vui' } }))).toBeUndefined();
   });
@@ -1048,7 +1048,7 @@ describe('audio add-on: Lyria music bed (step 9)', () => {
     const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()), demo: true, demoDelayMs: 1, retryBaseMs: 1 });
     const est = await s.estimate(req({ ideas: ['a', 'b'], audio: { prompt: 'nhạc vui' } }));
     expect(est).toMatchObject({ ok: true, perItem: 130_000, total: 260_000 }); // 2 × ($0.05 demo clip + $0.08 demo track)
-    expect((est as any).audio).toEqual({ perItem: 80_000, total: 160_000, text: expect.stringContaining('nhạc nền Lyria') });
+    expect((est as any).audio).toEqual({ perItem: 80_000, total: 160_000, text: expect.stringContaining('Lyria background music') });
     // The breakdown rows carry the audio leg too, so a row total matches the combined quote.
     expect((est as any).breakdown[0]).toMatchObject({ perItem: 130_000, total: 260_000 });
     // A $0.25 budget fits one combined item ($0.13) plus the second clip ($0.05) — but not its
@@ -1087,7 +1087,7 @@ describe('audio add-on: Lyria music bed (step 9)', () => {
     const s = new SkyloomService({ keys: m.keyStore, config: m.config, retryBaseMs: 1, pollIntervalMs: 1 });
     // A real video provider is registered, so the video leg alone would quote — but the music leg has no provider.
     await s.saveProvider(kling());
-    expect(await s.estimate(req({ ideas: ['a'], durationSec: 5, audio: { prompt: 'nhạc vui' } }))).toMatchObject({ ok: false, error: expect.stringContaining('nhạc Lyria') });
+    expect(await s.estimate(req({ ideas: ['a'], durationSec: 5, audio: { prompt: 'nhạc vui' } }))).toMatchObject({ ok: false, error: expect.stringContaining('Lyria music provider') });
   });
 
   it('a real Lyria provider serves the track: body is just the prompt, cost is $0.08', async () => {
@@ -1164,7 +1164,7 @@ describe('pinned provider + recorded fallbacks (fix round 2)', () => {
     expect(await s.estimate(req({ mode: 'image', ideas: ['mèo'], aspect: '1:1', provider: 'ghost' }))).toMatchObject({ ok: false });
     // Pro is an image provider: pinning it to a video batch must fail, not quote a video provider.
     expect(await s.estimate(req({ ideas: ['mèo'], provider: 'pro' }))).toMatchObject({ ok: false });
-    expect(validateBatch(req({ provider: 'Bad Id' }))).toMatch(/không hợp lệ/);
+    expect(validateBatch(req({ provider: 'Bad Id' }))).toMatch(/not valid/);
     expect(validateBatch(req({ provider: 'pro' }))).toBeUndefined();
   });
 

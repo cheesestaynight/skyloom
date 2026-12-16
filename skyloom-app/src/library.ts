@@ -31,8 +31,8 @@ export function normalizeFolder(folder: unknown): string | undefined {
 
 /** Error string when a Library reference is not a well-formed saved asset, undefined when it is. */
 export function validateAssetRef(runId: unknown, file: unknown): string | undefined {
-  if (typeof runId !== 'string' || !RUN_ID_RE.test(runId)) return 'Mã lô không hợp lệ.';
-  if (typeof file !== 'string' || !ASSET_FILE_RE.test(file)) return 'Đường dẫn file không hợp lệ.';
+  if (typeof runId !== 'string' || !RUN_ID_RE.test(runId)) return 'Batch id is not valid.';
+  if (typeof file !== 'string' || !ASSET_FILE_RE.test(file)) return 'File path is not valid.';
   return undefined;
 }
 

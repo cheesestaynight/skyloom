@@ -81,62 +81,62 @@ export function safeEqualToken(a: string, b: string): boolean {
 
 /** Keys are only sent over https, except to a loopback address (local gateways, tests). */
 export function validateProvider(p: ProviderInput): string | undefined {
-  if (!ID.test(p.id)) return 'Mã nhà cung cấp chỉ gồm chữ thường, số và dấu gạch ngang (tối đa 40 ký tự).';
-  if (!p.label.trim()) return 'Cần đặt tên hiển thị.';
-  if (!p.model.trim() && p.kind !== 'gemini-omni-video' && p.kind !== 'fal-image' && p.kind !== 'fal-nano-banana' && p.kind !== 'fal-lyria') return 'Cần nhập tên model.';
-  if (!p.apiKey.trim()) return 'Cần nhập khoá API.';
-  if (p.kind !== 'openai-compat-text' && p.kind !== 'fal-video' && p.kind !== 'gemini-omni-video' && p.kind !== 'fal-image' && p.kind !== 'fal-nano-banana' && p.kind !== 'fal-lyria') return 'Loại nhà cung cấp không hợp lệ.';
+  if (!ID.test(p.id)) return 'Provider id may only contain lowercase letters, numbers and hyphens (up to 40 characters).';
+  if (!p.label.trim()) return 'Enter a display name.';
+  if (!p.model.trim() && p.kind !== 'gemini-omni-video' && p.kind !== 'fal-image' && p.kind !== 'fal-nano-banana' && p.kind !== 'fal-lyria') return 'Enter a model name.';
+  if (!p.apiKey.trim()) return 'Enter an API key.';
+  if (p.kind !== 'openai-compat-text' && p.kind !== 'fal-video' && p.kind !== 'gemini-omni-video' && p.kind !== 'fal-image' && p.kind !== 'fal-nano-banana' && p.kind !== 'fal-lyria') return 'Provider type is not valid.';
   const fal = p.kind === 'fal-video';
   const omni = p.kind === 'gemini-omni-video';
   const image = p.kind === 'fal-image';
   const nano = p.kind === 'fal-nano-banana';
   const lyria = p.kind === 'fal-lyria';
   let u: URL;
-  try { u = new URL((fal || omni || image || nano || lyria) && !p.baseUrl.trim() ? (omni ? OMNI_DEFAULT_URL : FAL_DEFAULT_URL) : p.baseUrl); } catch { return 'Địa chỉ API không hợp lệ.'; }
+  try { u = new URL((fal || omni || image || nano || lyria) && !p.baseUrl.trim() ? (omni ? OMNI_DEFAULT_URL : FAL_DEFAULT_URL) : p.baseUrl); } catch { return 'API address is not valid.'; }
   const loopback = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
-  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && loopback)) return 'Địa chỉ API phải dùng https (chỉ http khi là localhost).';
-  if (u.username || u.password) return 'Không đặt tài khoản/mật khẩu trong địa chỉ API.';
-  for (const [k, v] of [['rpm', p.rpm], ['giá vào', p.usdPerMillionIn], ['giá ra', p.usdPerMillionOut], ['giá mỗi giây', p.usdPerSecond], ['giá mỗi megapixel', p.usdPerMegapixel], ['giá mỗi ảnh', p.usdPerImage], ['giá mỗi bản nhạc', p.usdPerAudio], ['số giây tính tiền', p.fixedSeconds]] as const) {
-    if (v !== undefined && (!Number.isFinite(v) || v < 0)) return `Giá trị "${k}" không hợp lệ.`;
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && loopback)) return 'API address must use https (http only for localhost).';
+  if (u.username || u.password) return 'Do not put a username or password in the API address.';
+  for (const [k, v] of [['rpm', p.rpm], ['input price', p.usdPerMillionIn], ['output price', p.usdPerMillionOut], ['price per second', p.usdPerSecond], ['price per megapixel', p.usdPerMegapixel], ['price per image', p.usdPerImage], ['price per track', p.usdPerAudio], ['billed seconds', p.fixedSeconds]] as const) {
+    if (v !== undefined && (!Number.isFinite(v) || v < 0)) return `The "${k}" value is not valid.`;
   }
   if (image) {
     // The listed price only covers the default model; any other model needs the user's number.
-    if (p.usdPerMegapixel === undefined && (p.model.trim() || FAL_IMAGE_DEFAULT_MODEL) !== FAL_IMAGE_DEFAULT_MODEL) return 'Với model này hãy nhập giá mỗi megapixel (xem trang model trên fal).';
-    if (p.extraInput !== undefined && (typeof p.extraInput !== 'object' || p.extraInput === null || Array.isArray(p.extraInput) || JSON.stringify(p.extraInput).length > 4000)) return 'Tham số bổ sung phải là một đối tượng JSON nhỏ.';
+    if (p.usdPerMegapixel === undefined && (p.model.trim() || FAL_IMAGE_DEFAULT_MODEL) !== FAL_IMAGE_DEFAULT_MODEL) return 'For this model, enter a price per megapixel (see the model page on fal).';
+    if (p.extraInput !== undefined && (typeof p.extraInput !== 'object' || p.extraInput === null || Array.isArray(p.extraInput) || JSON.stringify(p.extraInput).length > 4000)) return 'Extra parameters must be a small JSON object.';
   }
   if (nano) {
     // Listed prices only cover the two Nano Banana models; any other model needs the user's number.
     const model = p.model.trim() || FAL_NANO_BANANA_DEFAULT_MODEL;
-    if (p.usdPerImage === undefined && model !== NANO_BANANA.model && model !== NANO_BANANA_PRO.model) return 'Với model này hãy nhập giá mỗi ảnh (xem trang model trên fal).';
-    if (p.extraInput !== undefined && (typeof p.extraInput !== 'object' || p.extraInput === null || Array.isArray(p.extraInput) || JSON.stringify(p.extraInput).length > 4000)) return 'Tham số bổ sung phải là một đối tượng JSON nhỏ.';
+    if (p.usdPerImage === undefined && model !== NANO_BANANA.model && model !== NANO_BANANA_PRO.model) return 'For this model, enter a price per image (see the model page on fal).';
+    if (p.extraInput !== undefined && (typeof p.extraInput !== 'object' || p.extraInput === null || Array.isArray(p.extraInput) || JSON.stringify(p.extraInput).length > 4000)) return 'Extra parameters must be a small JSON object.';
   }
   if (lyria) {
     // The listed price only covers Lyria 3 Pro ($0.08/track, fal's own model page); any other model needs the user's number.
     const model = p.model.trim() || FAL_LYRIA_DEFAULT_MODEL;
-    if (p.usdPerAudio === undefined && model !== LYRIA_3_PRO.model) return 'Với model này hãy nhập giá mỗi bản nhạc (xem trang model trên fal).';
-    if (p.extraInput !== undefined && (typeof p.extraInput !== 'object' || p.extraInput === null || Array.isArray(p.extraInput) || JSON.stringify(p.extraInput).length > 4000)) return 'Tham số bổ sung phải là một đối tượng JSON nhỏ.';
+    if (p.usdPerAudio === undefined && model !== LYRIA_3_PRO.model) return 'For this model, enter a price per track (see the model page on fal).';
+    if (p.extraInput !== undefined && (typeof p.extraInput !== 'object' || p.extraInput === null || Array.isArray(p.extraInput) || JSON.stringify(p.extraInput).length > 4000)) return 'Extra parameters must be a small JSON object.';
   }
-  if (omni && p.fixedSeconds !== undefined && p.fixedSeconds <= 0) return 'Số giây tính tiền phải lớn hơn 0.';
+  if (omni && p.fixedSeconds !== undefined && p.fixedSeconds <= 0) return 'Billed seconds must be greater than 0.';
   if (fal || omni) {
     // A video call that looks free would defeat the budget cap, so the price must be stated explicitly.
     const pr = fal && p.preset ? falPreset(p.preset) : undefined;
-    if (fal && p.preset && !pr) return 'Mẫu model không hợp lệ.';
+    if (fal && p.preset && !pr) return 'Model preset is not valid.';
     // Listed prices only cover the preset's own model with its default options; anything else needs the user's number.
     if (p.usdPerSecond === undefined && !(pr && presetCanPrice(pr, p.model.trim(), p.extraInput))) {
-      return pr ? 'Với model/tuỳ chọn này mẫu không có giá niêm yết: hãy nhập giá mỗi giây (xem trang model trên fal).' : 'Cần nhập giá mỗi giây của model (xem trang giá của nhà cung cấp).';
+      return pr ? 'The preset has no listed price for this model and these options: enter a price per second (see the model page on fal).' : 'Enter the model price per second (see the provider pricing page).';
     }
-    if (p.extraInput !== undefined && (typeof p.extraInput !== 'object' || p.extraInput === null || Array.isArray(p.extraInput) || JSON.stringify(p.extraInput).length > 4000)) return 'Tham số bổ sung phải là một đối tượng JSON nhỏ.';
+    if (p.extraInput !== undefined && (typeof p.extraInput !== 'object' || p.extraInput === null || Array.isArray(p.extraInput) || JSON.stringify(p.extraInput).length > 4000)) return 'Extra parameters must be a small JSON object.';
   }
   return undefined;
 }
 
 export function validateDraft(d: DraftRequest): string | undefined {
-  if (typeof d.brief !== 'string' || !d.brief.trim() || d.brief.length > MAX_BRIEF_CHARS) return 'Hãy nhập dàn ý, tối đa 2000 ký tự.';
-  if (!Number.isInteger(d.count) || d.count < 1 || d.count > MAX_DRAFT_COUNT) return 'Số ý tưởng phải từ 1 đến 100.';
-  if (d.provider !== undefined && (typeof d.provider !== 'string' || !ID.test(d.provider))) return 'Mã nhà cung cấp đã chọn không hợp lệ.';
-  if (!Number.isFinite(d.durationSec) || d.durationSec < 1 || d.durationSec > 120) return 'Độ dài clip phải từ 1 đến 120 giây.';
-  if (!Number.isFinite(d.budgetUsd) || d.budgetUsd < 0 || d.budgetUsd > 100_000) return 'Ngân sách không hợp lệ.';
-  if (d.mode === 'image' && d.imagesPerIdea !== undefined && (!Number.isInteger(d.imagesPerIdea) || d.imagesPerIdea < 1 || d.imagesPerIdea > 10)) return 'Số ảnh mỗi ý tưởng phải từ 1 đến 10.';
+  if (typeof d.brief !== 'string' || !d.brief.trim() || d.brief.length > MAX_BRIEF_CHARS) return 'Enter a brief, up to 2000 characters.';
+  if (!Number.isInteger(d.count) || d.count < 1 || d.count > MAX_DRAFT_COUNT) return 'Number of ideas must be from 1 to 100.';
+  if (d.provider !== undefined && (typeof d.provider !== 'string' || !ID.test(d.provider))) return 'Selected provider id is not valid.';
+  if (!Number.isFinite(d.durationSec) || d.durationSec < 1 || d.durationSec > 120) return 'Clip length must be from 1 to 120 seconds.';
+  if (!Number.isFinite(d.budgetUsd) || d.budgetUsd < 0 || d.budgetUsd > 100_000) return 'Budget is not valid.';
+  if (d.mode === 'image' && d.imagesPerIdea !== undefined && (!Number.isInteger(d.imagesPerIdea) || d.imagesPerIdea < 1 || d.imagesPerIdea > 10)) return 'Images per idea must be from 1 to 10.';
   if (d.referenceImages !== undefined) {
     const bad = validateReferenceImages(d.referenceImages);
     if (bad) return bad;
@@ -145,41 +145,41 @@ export function validateDraft(d: DraftRequest): string | undefined {
 }
 
 export function validateBatch(r: BatchRequest): string | undefined {
-  if (!Array.isArray(r.ideas) || r.ideas.length === 0) return 'Hãy nhập ít nhất một ý tưởng.';
-  if (r.ideas.length > 500) return 'Tối đa 500 ý tưởng mỗi lô.';
-  if (r.ideas.some((i) => typeof i !== 'string' || i.length === 0 || i.length > 2000)) return 'Mỗi ý tưởng cần có chữ và không quá 2000 ký tự.';
-  if (!Number.isFinite(r.durationSec) || r.durationSec < 1 || r.durationSec > 120) return 'Độ dài clip phải từ 1 đến 120 giây.';
-  if (!Number.isFinite(r.budgetUsd) || r.budgetUsd < 0 || r.budgetUsd > 100_000) return 'Ngân sách không hợp lệ.';
-  if (r.provider !== undefined && (typeof r.provider !== 'string' || !ID.test(r.provider))) return 'Mã nhà cung cấp đã chọn không hợp lệ.';
+  if (!Array.isArray(r.ideas) || r.ideas.length === 0) return 'Enter at least one idea.';
+  if (r.ideas.length > 500) return 'At most 500 ideas per batch.';
+  if (r.ideas.some((i) => typeof i !== 'string' || i.length === 0 || i.length > 2000)) return 'Each idea needs text and can be at most 2000 characters.';
+  if (!Number.isFinite(r.durationSec) || r.durationSec < 1 || r.durationSec > 120) return 'Clip length must be from 1 to 120 seconds.';
+  if (!Number.isFinite(r.budgetUsd) || r.budgetUsd < 0 || r.budgetUsd > 100_000) return 'Budget is not valid.';
+  if (r.provider !== undefined && (typeof r.provider !== 'string' || !ID.test(r.provider))) return 'Selected provider id is not valid.';
   if (r.mode === 'image') {
-    if (r.imagesPerIdea !== undefined && (!Number.isInteger(r.imagesPerIdea) || r.imagesPerIdea < 1 || r.imagesPerIdea > 10)) return 'Số ảnh mỗi ý tưởng phải từ 1 đến 10.';
+    if (r.imagesPerIdea !== undefined && (!Number.isInteger(r.imagesPerIdea) || r.imagesPerIdea < 1 || r.imagesPerIdea > 10)) return 'Images per idea must be from 1 to 10.';
     if (r.referenceImages !== undefined) {
       const bad = validateReferenceImages(r.referenceImages);
       if (bad) return bad;
     }
-    if (r.firstFrameImage !== undefined || r.firstFrameRef !== undefined) return 'Khung hình đầu chỉ dùng cho lô video.';
+    if (r.firstFrameImage !== undefined || r.firstFrameRef !== undefined) return 'A first frame is only for video batches.';
   } else if (r.mode === 'chain') {
-    if (r.firstFrameImage !== undefined || r.firstFrameRef !== undefined) return 'Chuỗi ảnh → video tự tạo ảnh đầu cho mỗi ý tưởng, không dùng khung hình có sẵn.';
+    if (r.firstFrameImage !== undefined || r.firstFrameRef !== undefined) return 'An image to video chain creates its own first image for each idea, so it does not use an existing first frame.';
     if (r.referenceImages !== undefined) {
       const bad = validateReferenceImages(r.referenceImages);
       if (bad) return bad;
     }
   } else {
-    if (r.referenceImages !== undefined) return 'Ảnh tham chiếu chỉ dùng cho lô ảnh.';
-    if (r.firstFrameImage !== undefined && r.firstFrameRef !== undefined) return 'Chỉ chọn một khung hình đầu: ảnh tải lên hoặc ảnh đã lưu.';
+    if (r.referenceImages !== undefined) return 'Reference images are only for image batches.';
+    if (r.firstFrameImage !== undefined && r.firstFrameRef !== undefined) return 'Choose only one first frame: an uploaded image or a saved image.';
     if (r.firstFrameImage !== undefined) {
       const bad = validateFirstFrameImage(r.firstFrameImage);
       if (bad) return bad;
     }
     if (r.firstFrameRef !== undefined) {
-      if (typeof r.firstFrameRef !== 'object' || r.firstFrameRef === null || !RUN_ID_RE.test(r.firstFrameRef.runId) || !FIRST_FRAME_FILE_RE.test(r.firstFrameRef.file)) return 'Khung hình đầu không hợp lệ.';
+      if (typeof r.firstFrameRef !== 'object' || r.firstFrameRef === null || !RUN_ID_RE.test(r.firstFrameRef.runId) || !FIRST_FRAME_FILE_RE.test(r.firstFrameRef.file)) return 'First frame is not valid.';
     }
   }
   if (r.audio !== undefined) {
     // A music bed needs a clip to sit under: video and chain batches only.
     // fal lists no prompt limit for Lyria; the 2000-char cap matches the idea cap (app-side).
-    if (r.mode === 'image') return 'Nhạc nền chỉ dùng cho lô video (ảnh → video cũng được).';
-    if (typeof r.audio !== 'object' || r.audio === null || typeof (r.audio as { prompt?: unknown }).prompt !== 'string' || !(r.audio as { prompt: string }).prompt.trim() || (r.audio as { prompt: string }).prompt.length > 2000) return 'Nhạc nền cần một mô tả ngắn (tối đa 2000 ký tự).';
+    if (r.mode === 'image') return 'Background music is only for video batches (image to video batches also work).';
+    if (typeof r.audio !== 'object' || r.audio === null || typeof (r.audio as { prompt?: unknown }).prompt !== 'string' || !(r.audio as { prompt: string }).prompt.trim() || (r.audio as { prompt: string }).prompt.length > 2000) return 'Background music needs a short description (up to 2000 characters).';
   }
   return undefined;
 }
@@ -307,10 +307,10 @@ export class SkyloomService {
   async updateLibraryAsset(runId: string, file: string, patch: LibraryAssetPatch): Promise<UpdateLibraryAssetResult> {
     const bad = validateAssetRef(runId, file);
     if (bad) return { ok: false, error: bad };
-    if (!patch || typeof patch !== 'object') return { ok: false, error: 'Thay đổi không hợp lệ.' };
+    if (!patch || typeof patch !== 'object') return { ok: false, error: 'The change is not valid.' };
     await this.#ensureStarted();
     const asset = await this.#findAsset(runId, file);
-    if (!asset) return { ok: false, error: 'Không tìm thấy tài sản trong Thư viện.', notFound: true };
+    if (!asset) return { ok: false, error: 'Asset not found in the Library.', notFound: true };
     const key = assetKey(runId, file);
     const prev = this.#library[key];
     const next: LibraryAnnotation = { tags: patch.tags !== undefined ? normalizeTags(patch.tags) : (prev?.tags ?? []) };
@@ -333,7 +333,7 @@ export class SkyloomService {
     const bad = validateAssetRef(runId, file);
     if (bad) return { ok: false, error: bad };
     await this.#ensureStarted();
-    if (!(await this.#findAsset(runId, file))) return { ok: false, error: 'Không tìm thấy tài sản trong Thư viện.', notFound: true };
+    if (!(await this.#findAsset(runId, file))) return { ok: false, error: 'Asset not found in the Library.', notFound: true };
     const key = assetKey(runId, file);
     const prev = this.#library[key];
     const token = prev?.shareToken ?? newWebhookToken();
@@ -381,7 +381,7 @@ export class SkyloomService {
   }
   async #createPending(recipeId: string, body: unknown, source: PendingBatch['source'], scheduleId?: string): Promise<CreatePendingResult> {
     const recipe = getRecipe(recipeId);
-    if (!recipe) return { ok: false, error: 'Không tìm thấy công thức.' };
+    if (!recipe) return { ok: false, error: 'Recipe not found.' };
     const mapped = mapRecipeInput(recipe, body);
     if ('error' in mapped) return { ok: false, error: mapped.error };
     const p = await this.#prepare(mapped.request);
@@ -410,7 +410,7 @@ export class SkyloomService {
   async approvePending(id: string): Promise<ApprovePendingResult> {
     await this.#ensureStarted();
     const p = this.#pending.find((x) => x.id === id);
-    if (!p) return { ok: false, error: 'Không tìm thấy lô chờ duyệt.', notFound: true };
+    if (!p) return { ok: false, error: 'Pending batch not found.', notFound: true };
     // The run keeps its origin: a schedule routine's batch is `schedule:<id>`, a webhook trigger's is `recipe:<id>`.
     const enq = await this.enqueue(p.request, undefined, p.scheduleId ? `schedule:${p.scheduleId}` : `recipe:${p.recipeId}`);
     if (!enq.ok) return { ok: false, error: enq.error };
@@ -420,7 +420,7 @@ export class SkyloomService {
   }
   async rejectPending(id: string): Promise<RejectPendingResult> {
     await this.#ensureStarted();
-    if (!this.#pending.some((x) => x.id === id)) return { ok: false, error: 'Không tìm thấy lô chờ duyệt.', notFound: true };
+    if (!this.#pending.some((x) => x.id === id)) return { ok: false, error: 'Pending batch not found.', notFound: true };
     this.#pending = this.#pending.filter((x) => x.id !== id);
     await this.#savePending();
     return { ok: true };
@@ -438,12 +438,12 @@ export class SkyloomService {
     return this.#schedules.map((s) => this.#copySchedule(s));
   }
   async createSchedule(input: ScheduleInput): Promise<CreateScheduleResult> {
-    if (!input || typeof input !== 'object') return { ok: false, error: 'Lịch chạy không hợp lệ.' };
+    if (!input || typeof input !== 'object') return { ok: false, error: 'Schedule is not valid.' };
     const name = typeof input.name === 'string' ? input.name.trim() : '';
-    if (!name || name.length > 100) return { ok: false, error: 'Lịch chạy cần tên hiển thị (tối đa 100 ký tự).' };
+    if (!name || name.length > 100) return { ok: false, error: 'A schedule needs a display name (up to 100 characters).' };
     const recipe = typeof input.recipeId === 'string' ? getRecipe(input.recipeId) : undefined;
-    if (!recipe) return { ok: false, error: 'Không tìm thấy công thức.' };
-    if (!input.body || typeof input.body !== 'object' || Array.isArray(input.body)) return { ok: false, error: 'Nội dung lịch chạy phải là một đối tượng JSON.' };
+    if (!recipe) return { ok: false, error: 'Recipe not found.' };
+    if (!input.body || typeof input.body !== 'object' || Array.isArray(input.body)) return { ok: false, error: 'Schedule content must be a JSON object.' };
     const mapped = mapRecipeInput(recipe, input.body);
     if ('error' in mapped) return { ok: false, error: mapped.error };
     const parsed = parseCron(input.cron);
@@ -464,25 +464,25 @@ export class SkyloomService {
   async updateSchedule(id: string, update: ScheduleUpdate): Promise<UpdateScheduleResult> {
     await this.#ensureStarted();
     const s = this.#schedules.find((x) => x.id === id);
-    if (!s) return { ok: false, error: 'Không tìm thấy lịch chạy.', notFound: true };
-    if (!update || typeof update !== 'object') return { ok: false, error: 'Thay đổi không hợp lệ.' };
+    if (!s) return { ok: false, error: 'Schedule not found.', notFound: true };
+    if (!update || typeof update !== 'object') return { ok: false, error: 'The change is not valid.' };
     let recipe = getRecipe(s.recipeId)!;
     let recomputeNext = false;
     if (update.name !== undefined) {
       const name = typeof update.name === 'string' ? update.name.trim() : '';
-      if (!name || name.length > 100) return { ok: false, error: 'Lịch chạy cần tên hiển thị (tối đa 100 ký tự).' };
+      if (!name || name.length > 100) return { ok: false, error: 'A schedule needs a display name (up to 100 characters).' };
       s.name = name;
     }
     if (update.recipeId !== undefined) {
       const next = typeof update.recipeId === 'string' ? getRecipe(update.recipeId) : undefined;
-      if (!next) return { ok: false, error: 'Không tìm thấy công thức.' };
+      if (!next) return { ok: false, error: 'Recipe not found.' };
       recipe = next;
       s.recipeId = next.id;
       s.recipeName = next.name;
       recomputeNext = true;
     }
     if (update.body !== undefined) {
-      if (!update.body || typeof update.body !== 'object' || Array.isArray(update.body)) return { ok: false, error: 'Nội dung lịch chạy phải là một đối tượng JSON.' };
+      if (!update.body || typeof update.body !== 'object' || Array.isArray(update.body)) return { ok: false, error: 'Schedule content must be a JSON object.' };
       const mapped = mapRecipeInput(recipe, update.body);
       if ('error' in mapped) return { ok: false, error: mapped.error };
       s.body = { ...update.body };
@@ -505,7 +505,7 @@ export class SkyloomService {
   }
   async deleteSchedule(id: string): Promise<DeleteScheduleResult> {
     await this.#ensureStarted();
-    if (!this.#schedules.some((x) => x.id === id)) return { ok: false, error: 'Không tìm thấy lịch chạy.', notFound: true };
+    if (!this.#schedules.some((x) => x.id === id)) return { ok: false, error: 'Schedule not found.', notFound: true };
     this.#schedules = this.#schedules.filter((x) => x.id !== id);
     await this.#saveSchedules();
     return { ok: true };
@@ -514,7 +514,7 @@ export class SkyloomService {
   async runScheduleNow(id: string): Promise<RunScheduleResult> {
     await this.#ensureStarted();
     const s = this.#schedules.find((x) => x.id === id);
-    if (!s) return { ok: false, error: 'Không tìm thấy lịch chạy.', notFound: true };
+    if (!s) return { ok: false, error: 'Schedule not found.', notFound: true };
     const now = (this.#o.now ?? Date.now)();
     await this.#fireSchedule(s, now, now, true);
     return { ok: true, schedule: this.#copySchedule(s) };
@@ -582,7 +582,7 @@ export class SkyloomService {
     await this.#saveSchedules();
     try {
       const recipe = getRecipe(s.recipeId);
-      if (!recipe) throw new Error('Không tìm thấy công thức.');
+      if (!recipe) throw new Error('Recipe not found.');
       const mapped = mapRecipeInput(recipe, s.body);
       if ('error' in mapped) throw new Error(mapped.error);
       if (s.autoRun) {
@@ -638,7 +638,7 @@ export class SkyloomService {
   }
   /** Replace one recipe's token and return the new one (once): the old token stops working immediately. */
   async rotateWebhookToken(recipeId: string): Promise<RotateTokenResult> {
-    if (!getRecipe(recipeId)) return { ok: false, error: 'Không tìm thấy công thức.' };
+    if (!getRecipe(recipeId)) return { ok: false, error: 'Recipe not found.' };
     const token = await this.#withTokenLock(async () => {
       const t = newWebhookToken();
       await this.#o.keys.set(`${WEBHOOK_KEY_PREFIX}${recipeId}`, t);
@@ -739,8 +739,8 @@ export class SkyloomService {
     return {
       ideas: r.ideas, video: { durationSec: r.durationSec, aspect: r.aspect, resolution: r.resolution }, expandWithText: r.expandWithText,
       ...(r.provider ? { provider: r.provider } : {}),
-      ...(image ? { kind: 'image' as const, noun: 'ảnh', ...(r.imagesPerIdea !== undefined ? { imagesPerIdea: r.imagesPerIdea } : {}), ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}),
-      ...(chain ? { kind: 'chain' as const, noun: 'cặp ảnh+video', ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}),
+      ...(image ? { kind: 'image' as const, noun: 'image', ...(r.imagesPerIdea !== undefined ? { imagesPerIdea: r.imagesPerIdea } : {}), ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}),
+      ...(chain ? { kind: 'chain' as const, noun: 'image+video pair', ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}),
       ...(!image && !chain && r.firstFrameImage ? { firstFrameImage: r.firstFrameImage } : {}),
       ...(r.audio ? { audio: { prompt: r.audio.prompt } } : {}),
     };
@@ -749,7 +749,7 @@ export class SkyloomService {
   /** Resolve a Library first-frame reference to the data URI the video call carries. Returns the request with `firstFrameImage` set, or the error to report. */
   async #resolveFirstFrame(r: BatchRequest): Promise<{ req: BatchRequest } | { error: string }> {
     if (!r.firstFrameRef) return { req: r };
-    if (!this.#o.firstFrameReader) return { error: 'Chế độ này không đọc được ảnh đã lưu.' };
+    if (!this.#o.firstFrameReader) return { error: 'This mode cannot read saved images.' };
     const res = await this.#o.firstFrameReader(r.firstFrameRef);
     if (!res.ok) return { error: res.error };
     const bad = validateFirstFrameImage(res.dataUri);
@@ -775,8 +775,8 @@ export class SkyloomService {
     const servable = all.filter(canServe);
     if (all.length > 0 && servable.length === 0) {
       return needsFrame
-        ? 'Không có nhà cung cấp video nào nhận khung hình đầu — cần mẫu image-to-video của fal (Kling I2V hoặc Veo I2V).'
-        : 'Các nhà cung cấp video đã thêm chỉ làm video từ ảnh, cần khung hình đầu.';
+        ? 'No video provider accepts a first frame. Add a fal image-to-video preset (Kling I2V or Veo I2V).'
+        : 'The video providers you added only make video from an image and need a first frame.';
     }
     // A 1:1 batch can never succeed when no registered video provider takes 1:1
     // (Omni and Veo only list 9:16/16:9; a preset without an aspect allowlist is assumed to take any).
@@ -784,14 +784,14 @@ export class SkyloomService {
       if (c.kind === 'gemini-omni-video') return true;
       const pr = c.preset ? falPreset(c.preset) : undefined;
       return !!pr?.aspects && !pr.aspects.includes('1:1');
-    })) return 'Tỉ lệ 1:1 không được nhà cung cấp video đã thêm hỗ trợ (chỉ 9:16 và 16:9).';
+    })) return 'The 1:1 aspect ratio is not supported by the video providers you added (only 9:16 and 16:9).';
     // Omni takes whole seconds from 3 to 15 (response_format.duration); a batch outside that fails every item.
     const omni = servable.some((c) => c.kind === 'gemini-omni-video');
     const omniOk = omni && Number.isInteger(r.durationSec) && r.durationSec >= 3 && r.durationSec <= 15;
     const video = servable.filter((c) => c.kind === 'fal-video');
     if (video.length === 0) {
       if (!omni) return undefined;
-      return omniOk ? undefined : `Độ dài ${r.durationSec} giây không được Gemini Omni hỗ trợ (Omni: 3–15 giây).`;
+      return omniOk ? undefined : `A ${r.durationSec} second clip length is not supported by Gemini Omni (Omni: 3 to 15 seconds).`;
     }
     const ok = omniOk || video.some((c) => {
       const pr = c.preset ? falPreset(c.preset) : undefined;
@@ -799,8 +799,8 @@ export class SkyloomService {
       return !pr || (Number.isInteger(r.durationSec) && (pr.durations ? pr.durations.includes(r.durationSec) : r.durationSec >= pr.seconds[0] && r.durationSec <= pr.seconds[1]));
     });
     if (ok) return undefined;
-    const ranges = video.map((c) => falPreset(c.preset ?? '')).filter((x) => x !== undefined).map((x) => `${x.label}: ${presetDurationText(x, 'hoặc')} giây`).join('; ');
-    return `Độ dài ${r.durationSec} giây không được nhà cung cấp video đã thêm hỗ trợ (${ranges}${omni ? '; Gemini Omni: 3–15 giây' : ''}).`;
+    const ranges = video.map((c) => falPreset(c.preset ?? '')).filter((x) => x !== undefined).map((x) => `${x.label}: ${presetDurationText(x)} seconds`).join('; ');
+    return `A ${r.durationSec} second clip length is not supported by the video providers you added (${ranges}${omni ? '; Gemini Omni: 3 to 15 seconds' : ''}).`;
   }
 
   /** Effective audio setting, only when this provider's listed price actually depends on it. */
@@ -819,24 +819,24 @@ export class SkyloomService {
   #pinProblem(registry: Registry, spec: BatchSpec): string | undefined {
     if (!spec.provider) return undefined;
     const pinned = registry.get(spec.provider);
-    if (!pinned) return `Không tìm thấy nhà cung cấp "${spec.provider}".`;
+    if (!pinned) return `Provider "${spec.provider}" not found.`;
     // The pin covers the media leg only: video for video/chain batches, image for image batches. A chain's still leg still follows the strategy.
     const call = spec.kind === 'image' ? imageCall(spec, spec.ideas[0] ?? '') : spec.kind === 'chain' ? videoCall(spec, spec.ideas[0] ?? '', CHAIN_PROBE_IMAGE) : videoCall(spec, spec.ideas[0] ?? '');
-    if (!pinned.kinds.includes(call.kind)) return `Nhà cung cấp "${pinned.label}" không làm ${call.kind === 'image' ? 'ảnh' : 'video'}.`;
-    try { pinned.estimate(call); } catch (e) { return `Nhà cung cấp "${pinned.label}" không phục vụ được lô này: ${(e as Error).message}`; }
+    if (!pinned.kinds.includes(call.kind)) return `Provider "${pinned.label}" does not make ${call.kind === 'image' ? 'images' : 'video'}.`;
+    try { pinned.estimate(call); } catch (e) { return `Provider "${pinned.label}" cannot serve this batch: ${(e as Error).message}`; }
     return undefined;
   }
 
-  /** Short Vietnamese reason a video provider cannot serve this batch, for the quote breakdown. */
+  /** Short reason a video provider cannot serve this batch, for the quote breakdown. */
   #unservableReason(cfg: ProviderConfig | undefined, spec: BatchSpec): string | undefined {
     if (!cfg || cfg.kind !== 'fal-video' || !cfg.preset) return undefined;
     const pr = falPreset(cfg.preset);
     if (!pr) return undefined;
-    if (pr.textToVideoOnly && (spec.kind === 'chain' || spec.firstFrameImage)) return 'chỉ làm video từ chữ, không nhận khung hình đầu';
-    if (pr.imageToVideoOnly && spec.kind !== 'chain' && !spec.firstFrameImage) return 'chỉ làm video từ ảnh, cần khung hình đầu';
-    if (pr.durations && !pr.durations.includes(spec.video.durationSec)) return `Veo chỉ làm ${pr.durations.join('/')} giây`;
-    if (pr.aspects && !pr.aspects.includes(spec.video.aspect)) return `không hỗ trợ tỉ lệ ${spec.video.aspect}`;
-    if (pr.resolutions && !pr.resolutions.includes(spec.video.resolution)) return `không hỗ trợ độ nét ${spec.video.resolution}`;
+    if (pr.textToVideoOnly && (spec.kind === 'chain' || spec.firstFrameImage)) return 'text to video only, does not accept a first frame';
+    if (pr.imageToVideoOnly && spec.kind !== 'chain' && !spec.firstFrameImage) return 'image to video only, needs a first frame';
+    if (pr.durations && !pr.durations.includes(spec.video.durationSec)) return `Veo only makes ${pr.durations.join('/')} second clips`;
+    if (pr.aspects && !pr.aspects.includes(spec.video.aspect)) return `does not support aspect ratio ${spec.video.aspect}`;
+    if (pr.resolutions && !pr.resolutions.includes(spec.video.resolution)) return `does not support resolution ${spec.video.resolution}`;
     return undefined;
   }
 
@@ -894,7 +894,7 @@ export class SkyloomService {
       }
       return { req: resolved.req, estimate };
     } catch (err) {
-      if (err instanceof NoProviderError) return { error: 'Chưa có nhà cung cấp cho loại việc này. Hãy thêm ở tab "Nhà cung cấp" (video cần một nhà cung cấp video, ảnh cần một nhà cung cấp ảnh, nhạc nền cần một nhà cung cấp nhạc Lyria).' };
+      if (err instanceof NoProviderError) return { error: 'No provider is set up for this kind of work yet. Add one in the "Providers" tab (video needs a video provider, images need an image provider, background music needs a Lyria music provider).' };
       throw err;
     }
   }
@@ -923,7 +923,7 @@ export class SkyloomService {
       // provider and a video provider, an image batch needs an image provider, the rest need video.
       const kinds = registry.kindsCovered();
       const need: Kind[] = d.mode === 'chain' ? ['image', 'video'] : [d.mode === 'image' ? 'image' : 'video'];
-      if (!need.every((k) => kinds.includes(k))) return { ok: false, error: 'Chưa có nhà cung cấp cho loại việc này. Hãy thêm ở tab "Nhà cung cấp" (video cần một nhà cung cấp video, ảnh cần một nhà cung cấp ảnh).' };
+      if (!need.every((k) => kinds.includes(k))) return { ok: false, error: 'No provider is set up for this kind of work yet. Add one in the "Providers" tab (video needs a video provider, images need an image provider).' };
       const brief = d.brief.trim();
       const ideas = await draftIdeas(registry, brief, d.count, d.mode ?? 'video');
       const request: BatchRequest = {
@@ -939,7 +939,7 @@ export class SkyloomService {
       const draft: ChatDraft = { brief, ideas, request, estimate: p.estimate };
       return { ok: true, draft };
     } catch (err) {
-      if (err instanceof NoProviderError) return { ok: false, error: 'Chưa có nhà cung cấp chữ. Hãy thêm ở tab "Nhà cung cấp" (loại văn bản) để soạn thảo bằng chat.' };
+      if (err instanceof NoProviderError) return { ok: false, error: 'No text provider yet. Add one in the "Providers" tab (text type) to draft with chat.' };
       return { ok: false, error: (err as Error).message };
     }
   }
@@ -970,7 +970,7 @@ export class SkyloomService {
     try {
       const { job, result } = await this.#queue.waitFor(enq.job.id);
       if (job.status === 'cancelled') return { items: [], spentMicro: job.spentMicro, cancelled: true };
-      if (!result || !result.ok) return { error: result?.error ?? job.error ?? 'Lô chạy lỗi.' };
+      if (!result || !result.ok) return { error: result?.error ?? job.error ?? 'The batch failed.' };
       if (result.outcome) return result.outcome;
       return { items: [], spentMicro: result.spentMicro, cancelled: result.cancelled };
     } finally {
@@ -1025,10 +1025,10 @@ export class SkyloomService {
             // arrived inline as bytes has no saver here, so it is recorded as an
             // audio failure instead of silently dropping the track (fal returns a URL).
             ...(i.audio?.output.media?.url ? { audioUrl: i.audio.output.media.url, audioCostMicro: i.audio.cost } : {}),
-            ...(i.audio?.output.media && !i.audio.output.media.url ? { audioError: 'Nhà cung cấp trả nhạc trực tiếp nhưng không có nơi lưu (chế độ này chỉ lưu nhạc qua địa chỉ).' } : {}),
+            ...(i.audio?.output.media && !i.audio.output.media.url ? { audioError: 'The provider returned the music inline, but there is nowhere to save it (this mode only saves music from a URL).' } : {}),
             ...(i.audioError ? { audioError: i.audioError } : {}) };
           if (media?.bytes && !media.url) {
-            if (!saveBytes) return { ...base, downloadError: 'Nhà cung cấp trả video trực tiếp nhưng không có nơi lưu (chế độ này không lưu file).' };
+            if (!saveBytes) return { ...base, downloadError: 'The provider returned the video inline, but there is nowhere to save it (this mode does not save files).' };
             try { return { ...base, file: await saveBytes(n, media.bytes, media.mime) }; } catch (e) { return { ...base, downloadError: (e as Error).message }; }
           }
           return base;

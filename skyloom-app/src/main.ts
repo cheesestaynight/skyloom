@@ -42,14 +42,14 @@ let chatBriefText = '';
 /** Quote lines shared by the batch tab and the chat tab: the combined quote plus one line per video provider. */
 function estimateNodes(r: EstimateResult, req: BatchRequest): (Node | string)[] {
   if (!r.ok) return [r.error];
-  const nodes: (Node | string)[] = [`${r.text}${r.total / 1e6 > req.budgetUsd ? ' — vượt ngân sách, các mục cuối sẽ bị bỏ qua.' : ''}`];
+  const nodes: (Node | string)[] = [`${r.text}${r.total / 1e6 > req.budgetUsd ? ': over budget, the last items will be skipped.' : ''}`];
   // The audio leg is its own line (the combined quote above already includes it).
   if (r.audio) nodes.push(h('div', {}, r.audio.text));
-  const unit = req.mode === 'chain' ? 'cặp ảnh+video' : 'clip';
+  const unit = req.mode === 'chain' ? 'image+video pair' : 'clip';
   for (const row of r.breakdown ?? []) {
     nodes.push(h('div', {}, row.unavailable !== undefined
-      ? `${row.label}: — (${row.unavailable})`
-      : `${row.label}: ${usdText(row.perItem)}/${unit} (${req.durationSec}s × ${usdText(row.perSecond ?? 0)}/s${row.audio === true ? ', có tiếng' : row.audio === false ? ', không tiếng' : ''})`));
+      ? `${row.label}: not available (${row.unavailable})`
+      : `${row.label}: ${usdText(row.perItem)}/${unit} (${req.durationSec}s × ${usdText(row.perSecond ?? 0)}/s${row.audio === true ? ', with audio' : row.audio === false ? ', silent' : ''})`));
   }
   return nodes;
 }
@@ -63,32 +63,32 @@ async function render(): Promise<void> {
     h('div', { class: 'app' },
       h('header', { class: 'top' },
         h('span', { class: 'brand' }, h('img', { src: './logo-mark.svg', alt: '', class: 'brand-mark' }), 'Skyloom'),
-        h('span', { class: `badge${info.mode === 'demo' ? ' warn' : ''}` }, info.mode === 'demo' ? 'Chạy thử' : info.mode === 'web' ? 'Web' : 'Máy tính'),
+        h('span', { class: `badge${info.mode === 'demo' ? ' warn' : ''}` }, info.mode === 'demo' ? 'Demo' : info.mode === 'web' ? 'Web' : 'Desktop'),
         h('nav', { class: 'tabs', role: 'tablist' },
           ...(['batch', 'chat', 'history', 'providers'] as const).map((t) =>
-            h('button', { role: 'tab', 'aria-selected': tab === t, onclick: () => { tab = t; void render(); } }, t === 'batch' ? 'Tạo lô' : t === 'chat' ? 'Trò chuyện' : t === 'history' ? 'Thư viện' : 'Nhà cung cấp'))),
-        ...(api.logout ? [h('button', { class: 'btn ghost', onclick: () => void api.logout!() }, 'Đăng xuất')] : [])),
+            h('button', { role: 'tab', 'aria-selected': tab === t, onclick: () => { tab = t; void render(); } }, t === 'batch' ? 'Batches' : t === 'chat' ? 'Chat' : t === 'history' ? 'Library' : 'Providers'))),
+        ...(api.logout ? [h('button', { class: 'btn ghost', onclick: () => void api.logout!() }, 'Sign out')] : [])),
       ...(info.note ? [h('div', { class: 'note' }, info.note)] : []),
       body));
 }
 
 async function batchView(): Promise<HTMLElement> {
-  const ideas = h('textarea', { placeholder: 'Mỗi dòng một ý tưởng, ví dụ:\nSóng biển lúc hoàng hôn, quay chậm\nMở hộp sản phẩm, máy quay từ trên xuống', 'aria-label': 'Danh sách ý tưởng' });
+  const ideas = h('textarea', { placeholder: 'One idea per line, for example:\nOcean waves at sunset, slow motion\nProduct unboxing, camera overhead', 'aria-label': 'List of ideas' });
   const fileNote = h('div', { class: 'hint', 'aria-live': 'polite' });
   const fileInput = h('input', { type: 'file', accept: '.txt,.csv,text/plain,text/csv', hidden: true });
   /** Add the ideas from a dropped/picked .txt or .csv to the box (existing text is kept). */
   const importFile = async (file: File | undefined): Promise<void> => {
     if (!file) return;
-    if (!/\.(txt|csv)$/i.test(file.name)) { fileNote.textContent = 'Chỉ nhận file .txt hoặc .csv.'; return; }
-    if (file.size > MAX_IDEAS_FILE_BYTES) { fileNote.textContent = 'File lớn hơn 1 MB.'; return; }
+    if (!/\.(txt|csv)$/i.test(file.name)) { fileNote.textContent = 'Only .txt or .csv files are accepted.'; return; }
+    if (file.size > MAX_IDEAS_FILE_BYTES) { fileNote.textContent = 'The file is larger than 1 MB.'; return; }
     const r = parseIdeasFile(file.name, await file.text());
     if (r.ideas.length > 0) ideas.value = [ideas.value.trimEnd(), ...r.ideas].filter(Boolean).join('\n');
-    fileNote.textContent = [`Đã thêm ${r.ideas.length} ý tưởng từ ${file.name}.`, ...r.notes].join(' ');
+    fileNote.textContent = [`Added ${r.ideas.length} ideas from ${file.name}.`, ...r.notes].join(' ');
   };
   fileInput.addEventListener('change', () => { void importFile(fileInput.files?.[0]); fileInput.value = ''; });
   ideas.addEventListener('dragover', (e) => e.preventDefault());
   ideas.addEventListener('drop', (e) => { e.preventDefault(); void importFile(e.dataTransfer?.files[0]); });
-  const mode = h('select', {}, h('option', { value: 'video' }, 'Video'), h('option', { value: 'image' }, 'Ảnh'), h('option', { value: 'chain' }, 'Ảnh → Video'));
+  const mode = h('select', {}, h('option', { value: 'video' }, 'Video'), h('option', { value: 'image' }, 'Image'), h('option', { value: 'chain' }, 'Image to video'));
   // A first frame picked in History: the batch starts from this saved image instead of generating one.
   if (pendingFirstFrame) {
     ideas.value = pendingFirstFrame.idea;
@@ -98,33 +98,33 @@ async function batchView(): Promise<HTMLElement> {
   // A Veo provider is registered: warn that Veo only makes 4/6/8 s clips and never 1:1. The free number input stays; the server-side check remains the enforcer.
   const providers = await api.listProviders();
   const hasVeo = providers.some((p) => p.kind === 'fal-video' && !!p.preset && p.preset.startsWith('veo-3.1'));
-  const providerSel = h('select', {}, h('option', { value: '' }, 'Tự động (theo chiến lược)'));
+  const providerSel = h('select', {}, h('option', { value: '' }, 'Automatic (by strategy)'));
   /** Options are the providers that can serve this batch's kind (video for video/chain, image for image); the selection survives a mode change when the provider still serves the new kind. */
   const syncProviders = () => {
     const m = (mode as HTMLSelectElement).value;
     const kinds = m === 'image' ? ['fal-image', 'fal-nano-banana'] : ['fal-video', 'gemini-omni-video'];
     const prev = (providerSel as HTMLSelectElement).value;
-    providerSel.replaceChildren(h('option', { value: '' }, 'Tự động (theo chiến lược)'), ...providers.filter((p) => kinds.includes(p.kind)).map((p) => h('option', { value: p.id }, p.label)));
+    providerSel.replaceChildren(h('option', { value: '' }, 'Automatic (by strategy)'), ...providers.filter((p) => kinds.includes(p.kind)).map((p) => h('option', { value: p.id }, p.label)));
     (providerSel as HTMLSelectElement).value = [...(providerSel as HTMLSelectElement).options].some((o) => o.value === prev) ? prev : '';
   };
-  const durField = field('Độ dài (giây)', dur, hasVeo ? 'Veo chỉ làm clip 4/6/8 giây; tỉ lệ 1:1 không hỗ trợ' : undefined);
+  const durField = field('Length (seconds)', dur, hasVeo ? 'Veo only makes 4, 6 or 8 second clips. The 1:1 ratio is not supported.' : undefined);
   const aspect = h('select', {}, ...['9:16', '16:9', '1:1'].map((a) => h('option', { value: a }, a)));
   const res = h('select', {}, h('option', { value: '720p' }, '720p'), h('option', { value: '1080p' }, '1080p'));
   const budget = h('input', { type: 'number', min: 0, step: 0.5, value: 1 });
-  const strategy = h('select', {}, h('option', { value: 'cheapest' }, 'Rẻ nhất trước'), h('option', { value: 'priority' }, 'Theo thứ tự nhà cung cấp'));
+  const strategy = h('select', {}, h('option', { value: 'cheapest' }, 'Cheapest first'), h('option', { value: 'priority' }, 'In provider order'));
   const expand = h('input', { type: 'checkbox', checked: true });
   // Music bed (step 9): opt-in, off by default. One Lyria track per clip, same
-  // brief for the whole batch, $0.08/track flat — created after each clip, so a
+  // brief for the whole batch, $0.08/track flat: created after each clip, so a
   // failed track never fails the clip (the failure is recorded on the item).
   const audioCheck = h('input', { type: 'checkbox' });
-  const audioPrompt = h('input', { placeholder: 'vd: nhạc nền vui vẻ, ukulele nhẹ, không lời', 'aria-label': 'Mô tả nhạc nền' });
-  const audioField = field('Nhạc nền', audioPrompt, 'Một bản nhạc Lyria cho mỗi clip ($0.08/bản, tạo bằng Lyria qua fal.ai). Nhạc lỗi thì clip vẫn tính là thành công.');
-  const audioRow = h('label', { class: 'check' }, audioCheck, 'Thêm nhạc nền cho mỗi clip (Lyria, fal.ai)');
+  const audioPrompt = h('input', { placeholder: 'e.g. cheerful background music, light ukulele, no lyrics', 'aria-label': 'Music description' });
+  const audioField = field('Music bed', audioPrompt, 'One Lyria track per clip ($0.08 per track, made with Lyria via fal.ai). If the music fails, the clip still counts as a success.');
+  const audioRow = h('label', { class: 'check' }, audioCheck, 'Add a music bed to each clip (Lyria, fal.ai)');
   const count = h('input', { type: 'number', min: 1, max: 10, value: 1 });
-  const countField = field('Số ảnh mỗi ý tưởng', count, 'Chỉ cho lô ảnh, từ 1 đến 10.');
+  const countField = field('Images per idea', count, 'Image batches only, from 1 to 10.');
   const refNote = h('div', { class: 'hint', 'aria-live': 'polite' });
   const refInput = h('input', { type: 'file', accept: '.jpg,.jpeg,.png,.webp', multiple: true, hidden: true });
-  const refField = field('Ảnh tham chiếu', h('label', { class: 'btn ghost filebtn' }, 'Chọn ảnh (JPG/PNG/WEBP, ≤ 50 MB)', refInput), 'Tối đa 14 ảnh, dùng để tạo ảnh từ ảnh tham chiếu (Nano Banana edit).');
+  const refField = field('Reference images', h('label', { class: 'btn ghost filebtn' }, 'Choose images (JPG, PNG or WEBP, up to 50 MB)', refInput), 'Up to 14 images, used to create images from references (Nano Banana edit).');
   let refs: string[] = [];
   /** Read picked files as data URIs (the batch request carries them; no file-hosting service). Rejects wrong types and >50 MB files. */
   const importRefs = async (files: FileList | null): Promise<void> => {
@@ -132,74 +132,74 @@ async function batchView(): Promise<HTMLElement> {
     const readAsDataUrl = (file: File): Promise<string> => new Promise((resolve, reject) => {
       const r = new FileReader();
       r.onload = () => resolve(String(r.result));
-      r.onerror = () => reject(new Error('Không đọc được file.'));
+      r.onerror = () => reject(new Error('Could not read the file.'));
       r.readAsDataURL(file);
     });
     const picked: string[] = [];
     const skipped: string[] = [];
     for (const file of files) {
-      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) { skipped.push(`${file.name} (không phải JPG/PNG/WEBP)`); continue; }
-      if (file.size > 50 * 1024 * 1024) { skipped.push(`${file.name} (lớn hơn 50 MB)`); continue; }
-      try { picked.push(await readAsDataUrl(file)); } catch { skipped.push(`${file.name} (không đọc được)`); }
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) { skipped.push(`${file.name} (not JPG, PNG or WEBP)`); continue; }
+      if (file.size > 50 * 1024 * 1024) { skipped.push(`${file.name} (larger than 50 MB)`); continue; }
+      try { picked.push(await readAsDataUrl(file)); } catch { skipped.push(`${file.name} (could not be read)`); }
     }
     refs = picked.slice(0, 14);
-    refNote.textContent = [`Đã chọn ${refs.length} ảnh tham chiếu.${picked.length > 14 ? ' Chỉ giữ 14 ảnh đầu.' : ''}`, ...(skipped.length ? [`Bỏ qua: ${skipped.join('; ')}.`] : [])].join(' ');
+    refNote.textContent = [`Selected ${refs.length} reference images.${picked.length > 14 ? ' Only the first 14 are kept.' : ''}`, ...(skipped.length ? [`Skipped: ${skipped.join('; ')}.`] : [])].join(' ');
   };
   refInput.addEventListener('change', () => { void importRefs(refInput.files); refInput.value = ''; });
   const frameName = h('span', { class: 'idea' });
-  const frameField = field('Khung hình đầu', h('div', { class: 'row' }, frameName, h('button', { class: 'btn ghost', onclick: () => { pendingFirstFrame = undefined; syncMode(); } }, 'Bỏ')), 'Ảnh đã lưu trong Thư viện, dùng làm khung hình đầu cho mọi clip trong lô.');
+  const frameField = field('First frame', h('div', { class: 'row' }, frameName, h('button', { class: 'btn ghost', onclick: () => { pendingFirstFrame = undefined; syncMode(); } }, 'Remove')), 'A saved Library image, used as the first frame for every clip in the batch.');
   const estimateBox = h('div', { class: 'estimate', 'aria-live': 'polite' });
-  const spendLine = h('div', { class: 'hint', 'aria-live': 'polite' });
+  const spendLine = h('div', { class: 'hint spend', 'aria-live': 'polite' });
   const queueList = h('ul', { class: 'items' });
   const failedList = h('ul', { class: 'items' });
   const pendingList = h('ul', { class: 'items' });
   const pendingMsg = h('div', { class: 'msg', 'aria-live': 'polite' });
   const scheduleList = h('ul', { class: 'items' });
   const scheduleMsg = h('div', { class: 'msg', 'aria-live': 'polite' });
-  const schedName = h('input', { placeholder: 'vd: Clip sáng thứ 2', 'aria-label': 'Tên lịch chạy' });
-  const schedRecipe = h('select', { 'aria-label': 'Công thức' });
-  const schedCron = h('input', { placeholder: '0 9 * * 1', value: '0 9 * * 1', 'aria-label': 'Biểu thức cron (UTC)' });
-  const schedIdeas = h('textarea', { rows: 3, placeholder: 'Mỗi dòng một ý tưởng', 'aria-label': 'Ý tưởng cho lịch chạy' });
-  const schedIdeasField = field('Ý tưởng', schedIdeas, 'Mỗi dòng một ý tưởng; công thức "5 clip từ bài blog" cần đúng 5 dòng.');
-  const schedPhoto = h('input', { placeholder: 'https://…/anh-san-pham.jpg', 'aria-label': 'Ảnh sản phẩm' });
-  const schedPhotoField = field('Ảnh sản phẩm', schedPhoto, 'Chỉ cho công thức ảnh sản phẩm 3 góc.');
-  const schedCreate = h('button', { class: 'btn' }, 'Thêm lịch chạy');
+  const schedName = h('input', { placeholder: 'e.g. Monday morning clips', 'aria-label': 'Schedule name' });
+  const schedRecipe = h('select', { 'aria-label': 'Recipe' });
+  const schedCron = h('input', { placeholder: '0 9 * * 1', value: '0 9 * * 1', 'aria-label': 'Cron expression (UTC)' });
+  const schedIdeas = h('textarea', { rows: 3, placeholder: 'One idea per line', 'aria-label': 'Ideas for the schedule' });
+  const schedIdeasField = field('Ideas', schedIdeas, 'One idea per line. The "5 clips from a blog post" recipe needs exactly 5 lines.');
+  const schedPhoto = h('input', { placeholder: 'https://…/product-photo.jpg', 'aria-label': 'Product photo' });
+  const schedPhotoField = field('Product photo', schedPhoto, 'Only for the product photo, 3 angles recipe.');
+  const schedCreate = h('button', { class: 'btn' }, 'Add schedule');
   const list = h('ul', { class: 'items' });
   const summary = h('div', { class: 'summary', 'aria-live': 'polite' });
-  const runBtn = h('button', { class: 'btn' }, 'Chạy lô');
-  const cancelBtn = h('button', { class: 'btn ghost', disabled: true }, 'Huỷ');
-  const estBtn = h('button', { class: 'btn ghost' }, 'Xem báo giá');
+  const runBtn = h('button', { class: 'btn' }, 'Run batch');
+  const cancelBtn = h('button', { class: 'btn ghost', disabled: true }, 'Cancel');
+  const estBtn = h('button', { class: 'btn ghost' }, 'See quote');
 
   /** Spend against the $10/day + $50/month caps (advisory: a failure here must not block the batch view). */
   const refreshSpend = async (): Promise<void> => {
     try {
       const s = await api.spend();
-      spendLine.textContent = `Hôm nay đã tiêu ${usdText(s.spentToday)} / ${usdText(s.dailyCap)} · tháng này ${usdText(s.spentMonth)} / ${usdText(s.monthlyCap)}.`;
+      spendLine.textContent = `Spent today ${usdText(s.spentToday)} of ${usdText(s.dailyCap)} cap. This month ${usdText(s.spentMonth)} of ${usdText(s.monthlyCap)} cap.`;
     } catch { /* ignore */ }
   };
   /** Active queued/running batches, FIFO order; returns true while anything is still waiting. */
   const refreshQueue = async (): Promise<boolean> => {
     let jobs: QueueJob[] = [];
     try { jobs = await api.listQueue(); } catch { return false; }
-    // Failed batches are terminal, so they never appear in the queue above — show the
+    // Failed batches are terminal, so they never appear in the queue above: show the
     // recent ones here instead, with the reason, so a restart-interrupted batch is visible.
     const failed = recentFailedJobs(jobs, Date.now());
     failedList.replaceChildren(...(failed.length === 0
-      ? [h('li', {}, h('span', { class: 'hint' }, 'Không có lô nào thất bại trong 24 giờ qua.'))]
+      ? [h('li', {}, h('span', { class: 'hint' }, 'No batches failed in the last 24 hours.'))]
       : failed.map((j) => h('li', {},
         h('span', { class: 'idea', title: j.request.ideas.join(' · ') }, `${j.request.ideas[0] ?? ''}${j.request.ideas.length > 1 ? ` (+${j.request.ideas.length - 1})` : ''}`),
-        h('span', { class: 'st bad' }, 'Thất bại'),
-        h('span', { class: 'sub', title: j.error ?? '' }, `${j.error ?? 'Lô chạy lỗi.'} · ${new Date(j.finishedAt ?? j.createdAt).toLocaleString('vi-VN')}`)))));
+        h('span', { class: 'st bad' }, 'Failed'),
+        h('span', { class: 'sub', title: j.error ?? '' }, `${j.error ?? 'The batch failed.'} · ${new Date(j.finishedAt ?? j.createdAt).toLocaleString('en-US')}`)))));
     const active = jobs.filter((j) => j.status === 'queued' || j.status === 'running');
     if (active.length === 0) {
-      queueList.replaceChildren(h('li', {}, h('span', { class: 'hint' }, 'Không có lô nào đang chờ.')));
+      queueList.replaceChildren(h('li', {}, h('span', { class: 'hint' }, 'No batches waiting.')));
       return false;
     }
     queueList.replaceChildren(...active.map((j, i) => h('li', {},
       h('span', { class: 'idea', title: j.request.ideas.join(' · ') }, `${j.request.ideas[0] ?? ''}${j.request.ideas.length > 1 ? ` (+${j.request.ideas.length - 1})` : ''}`),
-      h('span', { class: 'st warn' }, j.status === 'running' ? 'Đang chạy' : `Chờ · vị trí ${i + 1}`),
-      h('span', { class: 'sub' }, `${usdText(j.estimateMicro)} dự kiến`),
-      h('button', { class: 'btn ghost', onclick: async () => { await api.cancelJob(j.id); void refreshQueue(); } }, 'Huỷ'))));
+      h('span', { class: 'st warn' }, j.status === 'running' ? 'Running' : `Waiting, position ${i + 1}`),
+      h('span', { class: 'sub' }, `${usdText(j.estimateMicro)} estimated`),
+      h('button', { class: 'btn ghost', onclick: async () => { await api.cancelJob(j.id); void refreshQueue(); } }, 'Cancel'))));
     return true;
   };
   /** Quoted but unapproved batches (webhook triggers): returns true while any are waiting. */
@@ -207,23 +207,23 @@ async function batchView(): Promise<HTMLElement> {
     let items: PendingBatch[] = [];
     try { items = await api.listPending(); } catch { return false; }
     if (items.length === 0) {
-      pendingList.replaceChildren(h('li', {}, h('span', { class: 'hint' }, 'Không có lô nào chờ duyệt.')));
+      pendingList.replaceChildren(h('li', {}, h('span', { class: 'hint' }, 'No batches waiting for approval.')));
       return false;
     }
     pendingList.replaceChildren(...items.map((p) => h('li', {},
-      h('span', { class: 'idea', title: p.request.ideas.join(' · ') }, `${p.recipeName} · ${p.request.ideas.length} ý tưởng`),
-      h('span', { class: 'sub' }, `${p.estimate.ok ? usdText(p.estimate.total) : ''} · ${new Date(p.createdAt).toLocaleString('vi-VN')}`),
+      h('span', { class: 'idea', title: p.request.ideas.join(' · ') }, `${p.recipeName} · ${p.request.ideas.length} ideas`),
+      h('span', { class: 'sub' }, `${p.estimate.ok ? usdText(p.estimate.total) : ''} · ${new Date(p.createdAt).toLocaleString('en-US')}`),
       h('button', { class: 'btn', onclick: async () => {
         const r = await api.approvePending(p.id);
         if (!r.ok) { pendingMsg.className = 'msg err'; pendingMsg.textContent = r.error; return; }
         pendingMsg.className = 'msg'; pendingMsg.textContent = '';
         void refreshPending(); void refreshQueue();
-      } }, 'Duyệt & chạy'),
+      } }, 'Approve and run'),
       h('button', { class: 'btn ghost', onclick: async () => {
         const r = await api.rejectPending(p.id);
         if (!r.ok) { pendingMsg.className = 'msg err'; pendingMsg.textContent = r.error; return; }
         void refreshPending();
-      } }, 'Bỏ'))));
+      } }, 'Discard'))));
     return true;
   };
   /** Scheduled routines (step 7): recipe + cron (UTC) + next run + toggles + last result. Returns true while any routine exists (keeps the 2 s poll alive). */
@@ -240,24 +240,24 @@ async function batchView(): Promise<HTMLElement> {
     sel.onchange = syncPhoto;
     syncPhoto();
     if (items.length === 0) {
-      scheduleList.replaceChildren(h('li', {}, h('span', { class: 'hint' }, 'Chưa có lịch chạy nào.')));
+      scheduleList.replaceChildren(h('li', {}, h('span', { class: 'hint' }, 'No schedules yet.')));
       return false;
     }
     scheduleList.replaceChildren(...items.map((s) => {
-      const last = s.lastResult === 'failed' ? `Lỗi lần chạy cuối: ${s.lastError ?? ''}`
-        : s.lastResult === 'queued' ? 'Lần chạy cuối: đã vào hàng chờ (tự chạy)'
-        : s.lastResult === 'pending' ? 'Lần chạy cuối: đã tạo lô chờ duyệt'
-        : s.lastRunAt ? `Chạy cuối: ${new Date(s.lastRunAt).toLocaleString('vi-VN')}` : 'Chưa chạy lần nào.';
+      const last = s.lastResult === 'failed' ? `Last run failed: ${s.lastError ?? ''}`
+        : s.lastResult === 'queued' ? 'Last run: queued (auto run)'
+        : s.lastResult === 'pending' ? 'Last run: created a batch waiting for approval'
+        : s.lastRunAt ? `Last run: ${new Date(s.lastRunAt).toLocaleString('en-US')}` : 'Has not run yet.';
       const toggle = (label: string, on: boolean, title: string, fn: (v: boolean) => Promise<unknown>) =>
         h('label', { class: 'check', title }, h('input', { type: 'checkbox', checked: on, onchange: async (e: Event) => { await fn((e.target as HTMLInputElement).checked); void refreshSchedules(); } }), label);
       return h('li', {},
         h('span', { class: 'idea', title: `${s.recipeName} · ${s.cron}` }, s.name),
-        h('span', { class: 'sub' }, `${s.recipeName} · ${s.cron} · chạy tiếp: ${s.nextRunAt === null ? 'không có (cron không xảy ra)' : new Date(s.nextRunAt).toLocaleString('vi-VN')}`),
+        h('span', { class: 'sub' }, `${s.recipeName} · ${s.cron} · next run: ${s.nextRunAt === null ? 'none (the cron never fires)' : new Date(s.nextRunAt).toLocaleString('en-US')}`),
         h('span', { class: 'sub', title: last }, last),
-        toggle('Bật', s.enabled, 'Tắt thì lịch không chạy nữa, nhưng vẫn giữ lại.', (v) => api.updateSchedule(s.id, { enabled: v })),
-        toggle('Tự chạy', s.autoRun, 'Bật thì lô vào hàng chờ và chạy luôn khi tới giờ (vẫn kiểm tra trần $10/ngày + $50/tháng). Mặc định tắt: chỉ tạo lô chờ duyệt.', (v) => api.updateSchedule(s.id, { autoRun: v })),
-        h('button', { class: 'btn ghost', onclick: async () => { const r = await api.runScheduleNow(s.id); if (!r.ok) { scheduleMsg.className = 'msg err'; scheduleMsg.textContent = r.error; return; } scheduleMsg.className = 'msg'; scheduleMsg.textContent = ''; void refreshSchedules(); void refreshPending(); void refreshQueue(); } }, 'Chạy ngay'),
-        h('button', { class: 'btn ghost', onclick: async () => { await api.deleteSchedule(s.id); void refreshSchedules(); } }, 'Xoá'));
+        toggle('On', s.enabled, 'When off, the schedule stops running but is kept.', (v) => api.updateSchedule(s.id, { enabled: v })),
+        toggle('Auto run', s.autoRun, 'When on, the batch is queued and runs at the scheduled time (the $10 per day and $50 per month caps are still checked). Off by default: it only creates a batch waiting for approval.', (v) => api.updateSchedule(s.id, { autoRun: v })),
+        h('button', { class: 'btn ghost', onclick: async () => { const r = await api.runScheduleNow(s.id); if (!r.ok) { scheduleMsg.className = 'msg err'; scheduleMsg.textContent = r.error; return; } scheduleMsg.className = 'msg'; scheduleMsg.textContent = ''; void refreshSchedules(); void refreshPending(); void refreshQueue(); } }, 'Run now'),
+        h('button', { class: 'btn ghost', onclick: async () => { await api.deleteSchedule(s.id); void refreshSchedules(); } }, 'Delete'));
     }));
     return true;
   };
@@ -310,11 +310,11 @@ async function batchView(): Promise<HTMLElement> {
   const jobIndex = (job: string) => Number(job.split('-')[1]);
   const off = api.onEvent((e: QueueEvent) => {
     const i = jobIndex(e.job);
-    if (e.type === 'start') setStatus(i, 'Đang chạy…', 'warn', `${e.provider} · lần ${e.attempt}`);
-    else if (e.type === 'retry') setStatus(i, `Thử lại sau ${(e.waitMs / 1000).toFixed(1)}s`, 'warn', `${e.provider}: ${e.error}`);
-    else if (e.type === 'fallback') setStatus(i, 'Chuyển nhà cung cấp', 'warn', `${e.from}: ${e.error}`);
-    else if (e.type === 'done' && e.job.startsWith('video')) setStatus(i, `Xong · ${usdText(e.cost)}`, 'ok', e.provider);
-    else if (e.type === 'failed') setStatus(i, 'Lỗi', 'bad', e.error);
+    if (e.type === 'start') setStatus(i, 'Running…', 'warn', `${e.provider}, attempt ${e.attempt}`);
+    else if (e.type === 'retry') setStatus(i, `Retrying in ${(e.waitMs / 1000).toFixed(1)}s`, 'warn', `${e.provider}: ${e.error}`);
+    else if (e.type === 'fallback') setStatus(i, 'Switching provider', 'warn', `${e.from}: ${e.error}`);
+    else if (e.type === 'done' && e.job.startsWith('video')) setStatus(i, `Done, ${usdText(e.cost)}`, 'ok', e.provider);
+    else if (e.type === 'failed') setStatus(i, 'Failed', 'bad', e.error);
   });
   window.addEventListener('pagehide', off, { once: true });
 
@@ -337,8 +337,8 @@ async function batchView(): Promise<HTMLElement> {
     req.ideas.forEach((idea, i) => {
       for (let k = 0; k < n; k++) {
         const idx = i * n + k;
-        const st = h('span', { class: 'st' }, 'Đang chờ'); const sub = h('span', { class: 'sub' });
-        rows.set(idx, { st, sub }); list.append(h('li', {}, h('span', { class: 'idea', title: idea }, n > 1 ? `${idea} · ảnh ${k + 1}/${n}` : idea), st, sub));
+        const st = h('span', { class: 'st' }, 'Waiting'); const sub = h('span', { class: 'sub' });
+        rows.set(idx, { st, sub }); list.append(h('li', {}, h('span', { class: 'idea', title: idea }, n > 1 ? `${idea}, image ${k + 1} of ${n}` : idea), st, sub));
       }
     });
     (runBtn as HTMLButtonElement).disabled = true; (cancelBtn as HTMLButtonElement).disabled = false;
@@ -353,33 +353,33 @@ async function batchView(): Promise<HTMLElement> {
   function finish(out: BatchOutcome): void {
     out.items.forEach((it, i) => {
       if (it.ok) {
-        const audioNote = it.audioFile ? ` · nhạc: ${it.audioFile}` : it.audioError ? ` · nhạc lỗi: ${it.audioError}` : it.audioUrl ? ` · nhạc: ${it.audioUrl}` : '';
-        setStatus(i, `Xong · ${usdText(it.costMicro ?? 0)}`, 'ok', `${it.provider}${it.attempts?.length ? ` · đã thử ${it.attempts.map((a) => `${a.provider} (lỗi: ${a.error})`).join(', ')}` : ''}${it.file ? ` · đã lưu ${it.file}` : it.downloadError ? ` · không tải được: ${it.downloadError}` : it.mediaUrl ? ` · ${it.mediaUrl}` : ''}${audioNote}`);
-      } else setStatus(i, 'Lỗi', 'bad', it.error);
+        const audioNote = it.audioFile ? ` · music: ${it.audioFile}` : it.audioError ? ` · music failed: ${it.audioError}` : it.audioUrl ? ` · music: ${it.audioUrl}` : '';
+        setStatus(i, `Done, ${usdText(it.costMicro ?? 0)}`, 'ok', `${it.provider}${it.attempts?.length ? ` · tried ${it.attempts.map((a) => `${a.provider} (error: ${a.error})`).join(', ')}` : ''}${it.file ? ` · saved ${it.file}` : it.downloadError ? ` · download failed: ${it.downloadError}` : it.mediaUrl ? ` · ${it.mediaUrl}` : ''}${audioNote}`);
+      } else setStatus(i, 'Failed', 'bad', it.error);
     });
     const ok = out.items.filter((i) => i.ok).length;
     summary.className = 'summary';
-    summary.textContent = out.cancelled ? `Đã huỷ. Đã tiêu ${usdText(out.spentMicro)}.` : `${ok}/${out.items.length} thành công. Đã tiêu ${usdText(out.spentMicro)}.${out.outputDir ? (webMode ? ' Xem file trong tab Thư viện.' : ` Đã lưu bản ghi vào ${out.outputDir}`) : ''}`;
+    summary.textContent = out.cancelled ? `Cancelled. Spent ${usdText(out.spentMicro)}.` : `${ok} of ${out.items.length} succeeded. Spent ${usdText(out.spentMicro)}.${out.outputDir ? (webMode ? ' See the files in the Library tab.' : ` Saved the record to ${out.outputDir}`) : ''}`;
   }
 
   const view = h('div', {},
-    h('div', { class: 'card' }, h('h2', {}, 'Ý tưởng'), ideas,
-      h('div', { class: 'row' }, h('label', { class: 'btn ghost filebtn' }, 'Nhập từ file .txt / .csv', fileInput), fileNote),
+    h('div', { class: 'card' }, h('h2', {}, 'Ideas'), ideas,
+      h('div', { class: 'row' }, h('label', { class: 'btn ghost filebtn' }, 'Import from a .txt or .csv file', fileInput), fileNote),
       h('div', { class: 'grid mt12' },
-        field('Tạo', mode), durField, field('Tỉ lệ', aspect), field('Độ nét', res),
-        field('Ngân sách tối đa (USD)', budget, 'Dừng cứng khi chạm trần.'), field('Chọn nhà cung cấp', strategy),
-        field('Nhà cung cấp', providerSel, 'Chọn một nhà cung cấp cụ thể — lô chỉ chạy qua nhà cung cấp đó, lỗi thì dừng chứ không chuyển sang nhà khác. Để tự động thì chạy theo chiến lược.'),
+        field('Create', mode), durField, field('Aspect ratio', aspect), field('Resolution', res),
+        field('Maximum budget (USD)', budget, 'Hard stop when the cap is reached.'), field('Provider choice', strategy),
+        field('Provider', providerSel, 'Pick one specific provider: the batch runs only through that provider, and an error stops it instead of switching. Leave it on automatic to follow the strategy.'),
         countField, refField, frameField),
       refNote,
-      h('label', { class: 'check' }, expand, 'Dùng văn bản AI mở rộng mỗi ý tưởng thành mô tả cảnh quay trước'),
+      h('label', { class: 'check' }, expand, 'Use AI text to expand each idea into a shot description first'),
       audioRow, audioField,
       h('div', { class: 'row' }, estBtn, runBtn, cancelBtn), estimateBox, spendLine),
-    h('div', { class: 'card' }, h('h2', {}, 'Tiến độ'), list, summary),
-    h('div', { class: 'card' }, h('h2', {}, 'Hàng chờ'), h('div', { class: 'hint' }, 'Lô mới chờ sau lô đang chạy thay vì báo lỗi; trần chi tiêu được kiểm lại lúc lô bắt đầu chạy.'), queueList),
-    h('div', { class: 'card' }, h('h2', {}, 'Lô thất bại'), h('div', { class: 'hint' }, 'Lô bị gián đoạn (ví dụ máy chủ khởi động lại giữa chừng) hoặc chạy lỗi hiện ở đây kèm lý do; các mục đã chạy xong vẫn nằm trong Thư viện.'), failedList),
-    h('div', { class: 'card' }, h('h2', {}, 'Chờ duyệt'), h('div', { class: 'hint' }, 'Lô webhook gửi tới chỉ nằm đây sau khi đã báo giá — chưa chạy gì cả. Duyệt thì lô vào hàng chờ, bỏ thì mất.'), pendingList, pendingMsg),
-    h('div', { class: 'card' }, h('h2', {}, 'Lịch chạy'), h('div', { class: 'hint' }, 'Tới giờ, mỗi lịch chạy một công thức rồi tạo một lô đã báo giá nằm ở "Chờ duyệt" — không tự chạy, trừ khi bật "Tự chạy" cho riêng lịch đó (vẫn kiểm tra trần $10/ngày + $50/tháng). Giờ cron là giờ UTC (múi giờ của máy chủ).'),
-      h('div', { class: 'grid mt12' }, field('Tên lịch', schedName), field('Công thức', schedRecipe), field('Cron (phút giờ ngày tháng thứ, UTC)', schedCron, 'vd: 0 9 * * 1 = 09:00 UTC mỗi thứ 2.'), schedIdeasField, schedPhotoField),
+    h('div', { class: 'card' }, h('h2', {}, 'Progress'), list, summary),
+    h('div', { class: 'card' }, h('h2', {}, 'Queue'), h('div', { class: 'hint' }, 'A new batch waits behind the running one instead of erroring. Spending caps are checked again when the batch starts.'), queueList),
+    h('div', { class: 'card' }, h('h2', {}, 'Failed batches'), h('div', { class: 'hint' }, 'Interrupted batches (for example a server restart mid run) and failed batches appear here with the reason. Finished items stay in the Library.'), failedList),
+    h('div', { class: 'card' }, h('h2', {}, 'Waiting for approval'), h('div', { class: 'hint' }, 'Webhook batches land here only after being quoted. Nothing has run yet. Approve to queue the batch, discard to drop it.'), pendingList, pendingMsg),
+    h('div', { class: 'card' }, h('h2', {}, 'Schedules'), h('div', { class: 'hint' }, 'At the scheduled time, each schedule runs one recipe and creates a quoted batch under "Waiting for approval". It does not run by itself unless "Auto run" is on for that schedule (the $10 per day and $50 per month caps are still checked). Cron times are UTC (the server timezone).'),
+      h('div', { class: 'grid mt12' }, field('Schedule name', schedName), field('Recipe', schedRecipe), field('Cron (minute hour day month weekday, UTC)', schedCron, 'e.g. 0 9 * * 1 = 09:00 UTC every Monday.'), schedIdeasField, schedPhotoField),
       h('div', { class: 'row' }, schedCreate), scheduleMsg, scheduleList));
   // Stills have no duration or resolution, and "expand with text" is only about prompts, so it stays available.
   // Chain batches make one still per idea, then one clip: duration/resolution are the video leg's, reference images are the still leg's.
@@ -404,53 +404,53 @@ async function batchView(): Promise<HTMLElement> {
 /**
  * Chat batch composer (step 5): a thin front-end over the existing queue. The user types a
  * brief, the LLM drafts ideas + the service quotes them, and only an explicit approval
- * enqueues the draft — the LLM never runs anything by itself. Drafts and the chat log live
+ * enqueues the draft: the LLM never runs anything by itself. Drafts and the chat log live
  * in this page session only; an approved draft becomes a normal queued job (persisted in
  * queue.json like any batch).
  */
 async function chatView(): Promise<HTMLElement> {
-  const brief = h('textarea', { value: chatBriefText, placeholder: 'Mô tả lô bạn muốn, ví dụ:\n10 clip quảng cáo quán cà phê buổi sáng, quay cận cảnh, ấm áp', 'aria-label': 'Dàn ý cho lô' });
+  const brief = h('textarea', { value: chatBriefText, placeholder: 'Describe the batch you want, for example:\n10 morning cafe ad clips, close up shots, warm light', 'aria-label': 'Batch brief' });
   const count = h('input', { type: 'number', min: 1, max: 100, value: 5 });
-  const mode = h('select', {}, h('option', { value: 'video' }, 'Video'), h('option', { value: 'image' }, 'Ảnh'), h('option', { value: 'chain' }, 'Ảnh → Video'));
+  const mode = h('select', {}, h('option', { value: 'video' }, 'Video'), h('option', { value: 'image' }, 'Image'), h('option', { value: 'chain' }, 'Image to video'));
   const dur = h('input', { type: 'number', min: 1, max: 120, value: 8 });
-  const durField = field('Độ dài (giây)', dur);
+  const durField = field('Length (seconds)', dur);
   const aspect = h('select', {}, ...['9:16', '16:9', '1:1'].map((a) => h('option', { value: a }, a)));
   const res = h('select', {}, h('option', { value: '720p' }, '720p'), h('option', { value: '1080p' }, '1080p'));
-  const resField = field('Độ nét', res);
+  const resField = field('Resolution', res);
   const budget = h('input', { type: 'number', min: 0, step: 0.5, value: 1 });
-  const strategy = h('select', {}, h('option', { value: 'cheapest' }, 'Rẻ nhất trước'), h('option', { value: 'priority' }, 'Theo thứ tự nhà cung cấp'));
+  const strategy = h('select', {}, h('option', { value: 'cheapest' }, 'Cheapest first'), h('option', { value: 'priority' }, 'In provider order'));
   const chatProviders = await api.listProviders();
-  const providerSel = h('select', {}, h('option', { value: '' }, 'Tự động (theo chiến lược)'));
+  const providerSel = h('select', {}, h('option', { value: '' }, 'Automatic (by strategy)'));
   /** Same picker as the batch tab: only providers that can serve this draft's kind; the pin travels in draft.request. */
   const syncProviders = () => {
     const m = (mode as HTMLSelectElement).value;
     const kinds = m === 'image' ? ['fal-image', 'fal-nano-banana'] : ['fal-video', 'gemini-omni-video'];
     const prev = (providerSel as HTMLSelectElement).value;
-    providerSel.replaceChildren(h('option', { value: '' }, 'Tự động (theo chiến lược)'), ...chatProviders.filter((p) => kinds.includes(p.kind)).map((p) => h('option', { value: p.id }, p.label)));
+    providerSel.replaceChildren(h('option', { value: '' }, 'Automatic (by strategy)'), ...chatProviders.filter((p) => kinds.includes(p.kind)).map((p) => h('option', { value: p.id }, p.label)));
     (providerSel as HTMLSelectElement).value = [...(providerSel as HTMLSelectElement).options].some((o) => o.value === prev) ? prev : '';
   };
   const expand = h('input', { type: 'checkbox' });
   const msg = h('div', { class: 'msg', 'aria-live': 'polite' });
   const logBox = h('div', {});
   const draftBox = h('div', {});
-  const draftBtn = h('button', { class: 'btn' }, 'Soạn thảo');
+  const draftBtn = h('button', { class: 'btn' }, 'Draft it');
 
   const renderLog = (): void => {
     logBox.replaceChildren(...chatLog.map((e) => h('div', { class: 'card' },
-      h('div', { class: 'hint' }, `Dàn ý: ${e.brief}`),
-      h('div', {}, `${e.count} ý tưởng · ${e.quote}`))));
+      h('div', { class: 'hint' }, `Brief: ${e.brief}`),
+      h('div', {}, `${e.count} ideas · ${e.quote}`))));
   };
   renderLog();
 
   /** The draft card: every idea editable, the combined quote on show, approval enqueues exactly this draft. */
   const renderDraft = (draft: ChatDraft): void => {
-    const inputs = draft.ideas.map((idea) => h('textarea', { value: idea, rows: 2, 'aria-label': 'Ý tưởng đã soạn' }) as HTMLTextAreaElement);
+    const inputs = draft.ideas.map((idea) => h('textarea', { value: idea, rows: 2, 'aria-label': 'Drafted idea' }) as HTMLTextAreaElement);
     const quote = h('div', { class: 'estimate' }, ...estimateNodes(draft.estimate, draft.request));
-    const approve = h('button', { class: 'btn' }, 'Duyệt & chạy lô này');
-    const redraft = h('button', { class: 'btn ghost' }, 'Soạn lại');
+    const approve = h('button', { class: 'btn' }, 'Approve and run this batch');
+    const redraft = h('button', { class: 'btn ghost' }, 'Discard draft');
     approve.addEventListener('click', async () => {
       const ideas = inputs.map((i) => i.value.trim()).filter(Boolean);
-      if (ideas.length === 0) { msg.className = 'msg err'; msg.textContent = 'Cần ít nhất một ý tưởng.'; return; }
+      if (ideas.length === 0) { msg.className = 'msg err'; msg.textContent = 'At least one idea is needed.'; return; }
       (approve as HTMLButtonElement).disabled = true;
       const enq = await api.enqueue({ ...draft.request, ideas });
       (approve as HTMLButtonElement).disabled = false;
@@ -459,9 +459,9 @@ async function chatView(): Promise<HTMLElement> {
       tab = 'batch'; void render(); // the approved batch is now a normal queued job: watch it in the batch tab
     });
     redraft.addEventListener('click', () => { chatDraft = undefined; draftBox.replaceChildren(); (brief as HTMLTextAreaElement).focus(); });
-    draftBox.replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'Bản soạn thảo'),
-      h('div', { class: 'hint' }, 'AI chỉ soạn thảo — chưa chạy gì cả. Sửa ý tưởng rồi duyệt, lô sẽ vào hàng chờ với đúng báo giá này (trần chi tiêu kiểm lại lúc duyệt).'),
-      ...inputs.map((inp, i) => field(`Ý tưởng ${i + 1}`, inp)),
+    draftBox.replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'Draft'),
+      h('div', { class: 'hint' }, 'The AI only drafts. Nothing has run yet. Edit the ideas, then approve: the batch joins the queue at exactly this quote (spending caps are checked again at approval).'),
+      ...inputs.map((inp, i) => field(`Idea ${i + 1}`, inp)),
       quote, h('div', { class: 'row' }, approve, redraft)));
   };
   if (chatDraft) renderDraft(chatDraft);
@@ -498,13 +498,13 @@ async function chatView(): Promise<HTMLElement> {
 
   return h('div', {},
     logBox,
-    h('div', { class: 'card' }, h('h2', {}, 'Soạn lô bằng chat'),
-      h('div', { class: 'hint' }, 'Gõ dàn ý, AI soạn sẵn các ý tưởng + báo giá gộp. Bạn duyệt rồi lô mới chạy — AI không tự chạy.'),
+    h('div', { class: 'card' }, h('h2', {}, 'Draft a batch by chat'),
+      h('div', { class: 'hint' }, 'Type a brief and the AI drafts the ideas plus a combined quote. The batch runs only after you approve. The AI never runs anything by itself.'),
       brief,
       h('div', { class: 'grid mt12' },
-        field('Số ý tưởng', count, 'Từ 1 đến 100.'), field('Tạo', mode), durField, field('Tỉ lệ', aspect), resField,
-        field('Ngân sách tối đa (USD)', budget, 'Dừng cứng khi chạm trần.'), field('Chọn nhà cung cấp', strategy), field('Nhà cung cấp', providerSel, 'Chọn một nhà cung cấp cụ thể cho lô đã soạn — lô chỉ chạy qua nhà cung cấp đó.')),
-      h('label', { class: 'check' }, expand, 'Mở rộng mỗi ý tưởng đã soạn thêm một lần nữa trước khi chạy (mặc định tắt: ý tưởng đã soạn là mô tả đầy đủ)'),
+        field('Number of ideas', count, 'From 1 to 100.'), field('Create', mode), durField, field('Aspect ratio', aspect), resField,
+        field('Maximum budget (USD)', budget, 'Hard stop when the cap is reached.'), field('Provider choice', strategy), field('Provider', providerSel, 'Pick one specific provider for the drafted batch: it runs only through that provider.')),
+      h('label', { class: 'check' }, expand, 'Expand each drafted idea once more before running (off by default: drafted ideas are already full descriptions)'),
       h('div', { class: 'row' }, draftBtn), msg),
     draftBox);
 }
@@ -522,12 +522,12 @@ function mediaPreview(src: string): HTMLElement {
  * a tag or folder inside the list (otherwise the re-render would eat the input).
  */
 async function historyView(demo: boolean): Promise<HTMLElement> {
-  const search = h('input', { placeholder: 'Tìm theo ý tưởng, prompt hoặc thẻ…', 'aria-label': 'Tìm trong Thư viện' }) as HTMLInputElement;
-  const folderSel = h('select', { 'aria-label': 'Lọc theo thư mục' }) as HTMLSelectElement;
-  const tagSel = h('select', { 'aria-label': 'Lọc theo thẻ' }) as HTMLSelectElement;
-  const kindSel = h('select', { 'aria-label': 'Lọc theo loại' }, h('option', { value: '' }, 'Ảnh + video'), h('option', { value: 'image' }, 'Ảnh'), h('option', { value: 'video' }, 'Video')) as HTMLSelectElement;
-  const providerSel = h('select', { 'aria-label': 'Lọc theo nhà cung cấp' }) as HTMLSelectElement;
-  const sourceSel = h('select', { 'aria-label': 'Lọc theo nguồn' }) as HTMLSelectElement;
+  const search = h('input', { placeholder: 'Search by idea, prompt or tag…', 'aria-label': 'Search the Library' }) as HTMLInputElement;
+  const folderSel = h('select', { 'aria-label': 'Filter by folder' }) as HTMLSelectElement;
+  const tagSel = h('select', { 'aria-label': 'Filter by tag' }) as HTMLSelectElement;
+  const kindSel = h('select', { 'aria-label': 'Filter by kind' }, h('option', { value: '' }, 'Images and video'), h('option', { value: 'image' }, 'Image'), h('option', { value: 'video' }, 'Video')) as HTMLSelectElement;
+  const providerSel = h('select', { 'aria-label': 'Filter by provider' }) as HTMLSelectElement;
+  const sourceSel = h('select', { 'aria-label': 'Filter by source' }) as HTMLSelectElement;
   const msg = h('div', { class: 'msg', 'aria-live': 'polite' });
   const list = h('div', {});
   let all: LibraryAsset[] = [];
@@ -535,8 +535,8 @@ async function historyView(demo: boolean): Promise<HTMLElement> {
   const showMsg = (text: string, err = false): void => { msg.className = err ? 'msg err' : 'msg'; msg.textContent = text; };
   /** Copy a share link; falls back to a plain message when the clipboard is unavailable. */
   const copyText = async (text: string): Promise<void> => {
-    try { await navigator.clipboard.writeText(text); showMsg('Đã sao chép liên kết chia sẻ.'); }
-    catch { showMsg('Không sao chép được — hãy bôi đen rồi sao chép tay.', true); }
+    try { await navigator.clipboard.writeText(text); showMsg('Share link copied.'); }
+    catch { showMsg('Could not copy. Select the text and copy it manually.', true); }
   };
   const fillSelect = (sel: HTMLSelectElement, values: string[], allLabel: string): void => {
     const cur = sel.value;
@@ -554,20 +554,20 @@ async function historyView(demo: boolean): Promise<HTMLElement> {
   const renderList = (): void => {
     const assets = searchLibrary(all, currentQuery());
     if (assets.length === 0) {
-      list.replaceChildren(h('div', { class: 'hint' }, all.length === 0 ? 'Chưa có tài sản nào. Mỗi ảnh/video đã chạy xong sẽ hiện ở đây, kèm prompt, nhà cung cấp và chi phí thực tế.' : 'Không có tài sản nào khớp với bộ lọc.'));
+      list.replaceChildren(h('div', { class: 'hint' }, all.length === 0 ? 'No assets yet. Every finished image and video appears here with its prompt, provider and actual cost.' : 'No assets match the filters.'));
       return;
     }
     list.replaceChildren(...assets.map((a) => {
-      const tagInput = h('input', { placeholder: 'Thêm thẻ…', 'aria-label': `Thêm thẻ cho ${a.file}` }) as HTMLInputElement;
-      const folderInput = h('input', { value: a.folder ?? '', placeholder: 'Thư mục…', 'aria-label': `Thư mục cho ${a.file}` }) as HTMLInputElement;
+      const tagInput = h('input', { placeholder: 'Add a tag…', 'aria-label': `Add a tag to ${a.file}` }) as HTMLInputElement;
+      const folderInput = h('input', { value: a.folder ?? '', placeholder: 'Folder…', 'aria-label': `Folder for ${a.file}` }) as HTMLInputElement;
       const refresh = async (): Promise<void> => { await refreshLibrary(true); };
       const card = h('div', { class: 'card' },
-        h('div', { class: 'hint' }, `${new Date(a.createdAt).toLocaleString('vi-VN')} · ${a.kind === 'image' ? 'Ảnh' : 'Video'} · ${a.file}`),
+        h('div', { class: 'hint' }, `${new Date(a.createdAt).toLocaleString('en-US')} · ${a.kind === 'image' ? 'Image' : 'Video'} · ${a.file}`),
         h('div', {}, a.idea),
         ...(a.prompt ? [h('details', {}, h('summary', {}, 'Prompt'), h('div', { class: 'hint' }, a.prompt))] : []),
-        h('div', { class: 'hint' }, `${a.provider ?? '—'} · ${a.costMicro !== undefined ? `đã tiêu ${usdText(a.costMicro)}` : 'chưa có chi phí'} · nguồn: ${a.source ?? '—'}${a.folder ? ` · thư mục: ${a.folder}` : ''}`),
+        h('div', { class: 'hint' }, `${a.provider ?? 'n/a'} · ${a.costMicro !== undefined ? `spent ${usdText(a.costMicro)}` : 'no cost yet'} · source: ${a.source ?? 'n/a'}${a.folder ? ` · folder: ${a.folder}` : ''}`),
         ...(api.mediaUrl ? [mediaPreview(api.mediaUrl(a.runId, a.file))] : []),
-        h('div', { class: 'row' }, ...a.tags.map((t) => h('button', { class: 'btn ghost', title: `Gỡ thẻ ${t}`, onclick: async () => {
+        h('div', { class: 'row' }, ...a.tags.map((t) => h('button', { class: 'btn ghost', title: `Remove tag ${t}`, onclick: async () => {
           const r = await api.updateLibraryAsset(a.runId, a.file, { tags: a.tags.filter((x) => x !== t) });
           if (!r.ok) { showMsg(r.error, true); return; }
           showMsg(''); await refresh();
@@ -579,25 +579,25 @@ async function historyView(demo: boolean): Promise<HTMLElement> {
             const r = await api.updateLibraryAsset(a.runId, a.file, { tags: [...a.tags, tag] });
             if (!r.ok) { showMsg(r.error, true); return; }
             showMsg(''); await refresh();
-          } }, 'Thêm thẻ'),
+          } }, 'Add tag'),
           folderInput,
           h('button', { class: 'btn ghost', onclick: async () => {
             const r = await api.updateLibraryAsset(a.runId, a.file, { folder: folderInput.value.trim() || null });
             if (!r.ok) { showMsg(r.error, true); return; }
             showMsg(''); await refresh();
-          } }, 'Lưu thư mục')),
+          } }, 'Save folder')),
         h('div', { class: 'row' },
           // A saved still can start a video batch: the batch tab opens with this image as the first frame and its idea prefilled.
-          ...(a.kind === 'image' ? [h('button', { class: 'btn ghost', onclick: () => { pendingFirstFrame = { runId: a.runId, file: a.file, idea: a.idea }; tab = 'batch'; void render(); } }, 'Dùng làm khung hình đầu')] : []),
+          ...(a.kind === 'image' ? [h('button', { class: 'btn ghost', onclick: () => { pendingFirstFrame = { runId: a.runId, file: a.file, idea: a.idea }; tab = 'batch'; void render(); } }, 'Use as first frame')] : []),
           ...(api.mediaUrl ? [a.shareUrl
-            ? h('button', { class: 'btn ghost', onclick: () => void copyText(a.shareUrl!) }, 'Sao chép liên kết')
+            ? h('button', { class: 'btn ghost', onclick: () => void copyText(a.shareUrl!) }, 'Copy link')
             : h('button', { class: 'btn ghost', onclick: async () => {
               const r = await api.shareLibraryAsset(a.runId, a.file);
               if (!r.ok) { showMsg(r.error, true); return; }
               await refresh();
               void copyText(r.shareUrl);
-            } }, 'Tạo liên kết chia sẻ')] : []),
-          ...(demo || webMode ? [] : [h('button', { class: 'btn ghost', onclick: () => void api.openHistory(a.runId) }, 'Mở thư mục')])));
+            } }, 'Create share link')] : []),
+          ...(demo || webMode ? [] : [h('button', { class: 'btn ghost', onclick: () => void api.openHistory(a.runId) }, 'Open folder')])));
       return card;
     }));
   };
@@ -605,10 +605,10 @@ async function historyView(demo: boolean): Promise<HTMLElement> {
   const refreshLibrary = async (force = false): Promise<void> => {
     if (!force && list.contains(document.activeElement)) return; // do not eat an in-progress tag/folder edit
     try { all = await api.listLibrary(); } catch { return; }
-    fillSelect(folderSel, [...new Set(all.map((a) => a.folder).filter((f): f is string => !!f))].sort(), 'Mọi thư mục');
-    fillSelect(tagSel, [...new Set(all.flatMap((a) => a.tags))].sort(), 'Mọi thẻ');
-    fillSelect(providerSel, [...new Set(all.map((a) => a.provider).filter((p): p is string => !!p))].sort(), 'Mọi nhà cung cấp');
-    fillSelect(sourceSel, [...new Set(all.map((a) => a.source).filter((s): s is string => !!s))].sort(), 'Mọi nguồn');
+    fillSelect(folderSel, [...new Set(all.map((a) => a.folder).filter((f): f is string => !!f))].sort(), 'All folders');
+    fillSelect(tagSel, [...new Set(all.flatMap((a) => a.tags))].sort(), 'All tags');
+    fillSelect(providerSel, [...new Set(all.map((a) => a.provider).filter((p): p is string => !!p))].sort(), 'All providers');
+    fillSelect(sourceSel, [...new Set(all.map((a) => a.source).filter((s): s is string => !!s))].sort(), 'All sources');
     renderList();
   };
   search.addEventListener('input', renderList);
@@ -619,10 +619,10 @@ async function historyView(demo: boolean): Promise<HTMLElement> {
   window.addEventListener('pagehide', () => { if (libraryTimer) { clearInterval(libraryTimer); libraryTimer = undefined; } }, { once: true });
 
   return h('div', {},
-    h('div', { class: 'card' }, h('h2', {}, 'Thư viện'),
-      h('div', { class: 'hint' }, 'Ảnh/video đã lưu, kèm prompt, nhà cung cấp, chi phí thực tế và nguồn (lô tay / công thức / lịch chạy). Gắn thẻ, xếp thư mục, tìm kiếm và chia sẻ từng tài sản.'),
+    h('div', { class: 'card' }, h('h2', {}, 'Library'),
+      h('div', { class: 'hint' }, 'Saved images and videos with prompt, provider, actual cost and source (manual batch, recipe or schedule). Tag, file, search and share each asset.'),
       search,
-      h('div', { class: 'grid mt12' }, field('Thư mục', folderSel), field('Thẻ', tagSel), field('Loại', kindSel), field('Nhà cung cấp', providerSel), field('Nguồn', sourceSel)),
+      h('div', { class: 'grid mt12' }, field('Folder', folderSel), field('Tag', tagSel), field('Kind', kindSel), field('Provider', providerSel), field('Source', sourceSel)),
       msg),
     list);
 }
@@ -634,41 +634,41 @@ async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLEl
   const hookMsg = h('div', { class: 'msg', 'aria-live': 'polite' });
   /** Copy a webhook URL or token; falls back to a plain message when the clipboard is unavailable. */
   const copyText = async (text: string, label: string): Promise<void> => {
-    try { await navigator.clipboard.writeText(text); hookMsg.className = 'msg'; hookMsg.textContent = `Đã sao chép ${label}.`; }
-    catch { hookMsg.className = 'msg err'; hookMsg.textContent = 'Không sao chép được — hãy bôi đen rồi sao chép tay.'; }
+    try { await navigator.clipboard.writeText(text); hookMsg.className = 'msg'; hookMsg.textContent = `Copied ${label}.`; }
+    catch { hookMsg.className = 'msg err'; hookMsg.textContent = 'Could not copy. Select the text and copy it manually.'; }
   };
   const webhookCard = h('div', { class: 'card' }, h('h2', {}, 'Webhook'),
-    h('div', { class: 'hint' }, 'Mỗi công thức có một địa chỉ webhook riêng + một token riêng. n8n (hoặc bất kỳ ai có token) gọi tới sẽ tạo một lô đã báo giá, nằm ở "Chờ duyệt" trong tab Tạo lô — không tự chạy. Xoay token khi token cũ lộ.'),
+    h('div', { class: 'hint' }, 'Each recipe has its own webhook address and its own token. A call from n8n (or anyone with the token) creates a quoted batch under "Waiting for approval" in the Batches tab. It never runs by itself. Rotate the token if the old one leaks.'),
     h('table', {}, h('tbody', {}, ...hooks.map((hook) => h('tr', {},
       h('td', {}, `${hook.name} (v${hook.version})`),
       h('td', {}, h('code', {}, hook.webhookUrl)),
-      h('td', {}, h('input', { value: hook.token, readonly: true, 'aria-label': `Token webhook ${hook.name}`, size: 34 })),
-      h('td', {}, h('button', { class: 'btn ghost', onclick: () => void copyText(`${webMode ? location.origin : ''}${hook.webhookUrl}`, 'địa chỉ webhook') }, 'Sao chép URL')),
-      h('td', {}, h('button', { class: 'btn ghost', onclick: () => void copyText(hook.token, 'token') }, 'Sao chép token')),
+      h('td', {}, h('input', { value: hook.token, readonly: true, 'aria-label': `${hook.name} webhook token`, size: 34 })),
+      h('td', {}, h('button', { class: 'btn ghost', onclick: () => void copyText(`${webMode ? location.origin : ''}${hook.webhookUrl}`, 'the webhook address') }, 'Copy URL')),
+      h('td', {}, h('button', { class: 'btn ghost', onclick: () => void copyText(hook.token, 'token') }, 'Copy token')),
       h('td', {}, h('button', { class: 'btn ghost', onclick: async () => {
         const r = await api.rotateWebhookToken(hook.id);
         if (!r.ok) { hookMsg.className = 'msg err'; hookMsg.textContent = r.error; return; }
-        hookMsg.className = 'msg'; hookMsg.textContent = `Đã xoay token ${hook.name} — token cũ không còn dùng được.`;
+        hookMsg.className = 'msg'; hookMsg.textContent = `Rotated the ${hook.name} token. The old token no longer works.`;
         void render();
-      } }, 'Xoay token')))))),
+      } }, 'Rotate token')))))),
     hookMsg);
   const f = {
-    kind: h('select', {}, h('option', { value: 'openai-compat-text' }, 'Văn bản (chat-completions)'), h('option', { value: 'fal-video' }, 'Video (fal.ai)'), h('option', { value: 'gemini-omni-video' }, 'Video (Gemini Omni)'), h('option', { value: 'fal-image' }, 'Ảnh (fal.ai)'), h('option', { value: 'fal-nano-banana' }, 'Ảnh Nano Banana (fal.ai)'), h('option', { value: 'fal-lyria' }, 'Nhạc (Lyria, fal.ai)')),
-    pmp: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD/megapixel (để trống = giá niêm yết của flux/schnell)' }),
-    pimg: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD/ảnh (để trống = giá niêm yết Nano Banana)' }),
-    paud: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD/bản nhạc (để trống = giá niêm yết Lyria 3 Pro $0.08)' }),
-    fixed: h('input', { type: 'number', min: 1, step: 'any', placeholder: 'tuỳ chọn, vd: 10' }),
-    preset: h('select', {}, h('option', { value: '' }, 'Tuỳ chỉnh (dạng request chung)'), ...FAL_PRESETS.map((x) => h('option', { value: x.id }, x.label))),
-    usdPerSecond: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD/giây (để trống = giá niêm yết của mẫu fal)' }),
-    extra: h('textarea', { rows: 3, placeholder: '{"tham_số": "giá trị"} (tuỳ chọn)' }),
-    id: h('input', { placeholder: 'vd: nvidia-text' }), label: h('input', { placeholder: 'Tên hiển thị' }),
-    baseUrl: h('input', { placeholder: 'https://…/v1 (fal: để trống = mặc định)' }), model: h('input', { placeholder: 'Tên model' }),
-    key: h('input', { type: 'password', autocomplete: 'off', placeholder: 'Khoá API của bạn' }),
-    rpm: h('input', { type: 'number', min: 1, placeholder: 'vd: 40' }),
-    pin: h('input', { type: 'number', min: 0, step: 'any', placeholder: '0 nếu miễn phí' }), pout: h('input', { type: 'number', min: 0, step: 'any', placeholder: '0 nếu miễn phí' }),
+    kind: h('select', {}, h('option', { value: 'openai-compat-text' }, 'Text (chat completions)'), h('option', { value: 'fal-video' }, 'Video (fal.ai)'), h('option', { value: 'gemini-omni-video' }, 'Video (Gemini Omni)'), h('option', { value: 'fal-image' }, 'Image (fal.ai)'), h('option', { value: 'fal-nano-banana' }, 'Nano Banana image (fal.ai)'), h('option', { value: 'fal-lyria' }, 'Music (Lyria, fal.ai)')),
+    pmp: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD per megapixel (blank = listed flux/schnell price)' }),
+    pimg: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD per image (blank = listed Nano Banana price)' }),
+    paud: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD per track (blank = listed Lyria 3 Pro price, $0.08)' }),
+    fixed: h('input', { type: 'number', min: 1, step: 'any', placeholder: 'optional, e.g. 10' }),
+    preset: h('select', {}, h('option', { value: '' }, 'Custom (generic request shape)'), ...FAL_PRESETS.map((x) => h('option', { value: x.id }, x.label))),
+    usdPerSecond: h('input', { type: 'number', min: 0, step: 'any', placeholder: 'USD per second (blank = listed fal preset price)' }),
+    extra: h('textarea', { rows: 3, placeholder: '{"parameter": "value"} (optional)' }),
+    id: h('input', { placeholder: 'e.g. nvidia-text' }), label: h('input', { placeholder: 'Display name' }),
+    baseUrl: h('input', { placeholder: 'https://…/v1 (fal: blank = default)' }), model: h('input', { placeholder: 'Model name' }),
+    key: h('input', { type: 'password', autocomplete: 'off', placeholder: 'Your API key' }),
+    rpm: h('input', { type: 'number', min: 1, placeholder: 'e.g. 40' }),
+    pin: h('input', { type: 'number', min: 0, step: 'any', placeholder: '0 if free' }), pout: h('input', { type: 'number', min: 0, step: 'any', placeholder: '0 if free' }),
   };
   const num = (el: HTMLInputElement) => (el.value === '' ? undefined : Number(el.value));
-  const save = h('button', { class: 'btn' }, 'Lưu nhà cung cấp');
+  const save = h('button', { class: 'btn' }, 'Save provider');
   const textOnly = [f.pin, f.pout];
   const syncKind = () => {
     const k = f.kind.value;
@@ -690,7 +690,7 @@ async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLEl
   save.addEventListener('click', async () => {
     let extraInput: Record<string, unknown> | undefined;
     if (f.kind.value !== 'openai-compat-text' && f.extra.value.trim()) {
-      try { extraInput = JSON.parse(f.extra.value) as Record<string, unknown>; } catch { msg.className = 'msg err'; msg.textContent = 'Tham số bổ sung không phải JSON hợp lệ.'; return; }
+      try { extraInput = JSON.parse(f.extra.value) as Record<string, unknown>; } catch { msg.className = 'msg err'; msg.textContent = 'The extra parameters are not valid JSON.'; return; }
     }
     const video = f.kind.value === 'fal-video' || f.kind.value === 'gemini-omni-video';
     const p: ProviderInput = {
@@ -704,20 +704,20 @@ async function providersView(secureKeys: boolean, demo: boolean): Promise<HTMLEl
     tab = 'providers'; void render();
   });
   const wrap = h('div', {},
-    ...(secureKeys ? [] : [h('div', { class: 'note' }, 'Máy này chưa có kho khoá an toàn của hệ điều hành, nên ứng dụng sẽ không lưu khoá API.')]),
-    h('div', { class: 'card' }, h('h2', {}, 'Nhà cung cấp đã thêm'),
-      list.length === 0 ? h('div', { class: 'hint' }, 'Chưa có nhà cung cấp nào.') :
-        h('table', {}, h('tbody', {}, ...list.map((p) => h('tr', {}, h('td', {}, p.label), h('td', {}, p.kind === 'openai-compat-text' ? 'văn bản' : p.kind === 'fal-image' || p.kind === 'fal-nano-banana' ? 'ảnh' : p.kind === 'fal-lyria' ? 'nhạc' : 'video'), h('td', {}, p.model), h('td', {}, p.baseUrl),
-          h('td', {}, h('button', { class: 'btn ghost', onclick: async () => { await api.removeProvider(p.id); void render(); } }, 'Xoá')))))),
-      h('div', { class: 'hint mt10' }, 'Khoá API được gửi một lần tới tiến trình chính, mã hoá bằng kho khoá hệ điều hành và không bao giờ đọc ngược lại ra giao diện.')),
+    ...(secureKeys ? [] : [h('div', { class: 'note' }, 'This machine has no secure OS key store, so the app will not save API keys.')]),
+    h('div', { class: 'card' }, h('h2', {}, 'Added providers'),
+      list.length === 0 ? h('div', { class: 'hint' }, 'No providers yet.') :
+        h('table', {}, h('tbody', {}, ...list.map((p) => h('tr', {}, h('td', {}, p.label), h('td', {}, p.kind === 'openai-compat-text' ? 'text' : p.kind === 'fal-image' || p.kind === 'fal-nano-banana' ? 'image' : p.kind === 'fal-lyria' ? 'music' : 'video'), h('td', {}, p.model), h('td', {}, p.baseUrl),
+          h('td', {}, h('button', { class: 'btn ghost', onclick: async () => { await api.removeProvider(p.id); void render(); } }, 'Delete')))))),
+      h('div', { class: 'hint mt10' }, 'The API key is sent once to the main process, encrypted with the OS key store, and never read back into the interface.')),
     webhookCard,
-    h('div', { class: 'card' }, h('h2', {}, 'Thêm nhà cung cấp'),
-      h('div', { class: 'grid' }, field('Loại', f.kind), field('Mã', f.id), field('Tên', f.label), field('Địa chỉ API', f.baseUrl, 'Phải là https.'), field('Model', f.model, 'fal: mã endpoint của model, lấy từ trang model.'), field('Khoá API', f.key),
-        field('Giới hạn request/phút', f.rpm), field('Giá vào (USD/1M token)', f.pin), field('Giá ra (USD/1M token)', f.pout),
-        field('Mẫu model video', f.preset, 'Mẫu quyết định tên tham số và độ dài hỗ trợ. Chọn mẫu sẽ điền gợi ý vào ô Model.'), field('Số giây tính tiền mỗi clip', f.fixed, 'Chỉ khi model luôn làm clip cùng độ dài: app dùng số này để báo giá và giữ trần ngân sách.'), field('Giá mỗi megapixel ảnh (USD)', f.pmp, 'fal flux/schnell: $0.003 mỗi megapixel (niêm yết 17/10/2026) nên có thể để trống; model khác phải tự nhập. Ảnh 576×1024 ≈ 0,59 megapixel.'), field('Giá mỗi ảnh Nano Banana (USD)', f.pimg, 'Nano Banana: $0,0398/ảnh; Pro: $0,15/ảnh (niêm yết 4/12/2026) nên có thể để trống; model khác phải tự nhập. Model mặc định là fal-ai/nano-banana; nhập fal-ai/nano-banana-pro để dùng Pro.'), field('Giá mỗi bản nhạc Lyria (USD)', f.paud, 'Lyria 3 Pro: $0,08/bản (niêm yết 5/12/2026) nên có thể để trống; model khác phải tự nhập. Model mặc định là fal-ai/lyria3/pro.'), field('Giá mỗi giây video (USD)', f.usdPerSecond, 'App dùng số này để báo giá và giữ trần ngân sách. Với mẫu fal có thể để trống để dùng giá niêm yết: Kling v3 Standard $0.084/s tắt tiếng, $0.126/s có tiếng; Wan 2.7 $0.10 ở 720p, $0.15 ở 1080p; Veo 3.1 Lite 720p $0.05 có tiếng / $0.03 không tiếng, 1080p $0.08/$0.05; Veo 3.1 Fast $0.15/$0.10; Veo 3.1 Standard $0.40/$0.20. Các mẫu image-to-video (Kling I2V, Veo I2V) dùng cùng giá với mẫu text-to-video tương ứng. Veo mặc định có tiếng — để trống ô này và tham số bổ sung để dùng giá niêm yết; đặt tham số bổ sung {"generate_audio": false} để tắt tiếng, giá tự đổi theo. Đổi model khác thì phải tự nhập.'),
-        field('Tham số bổ sung (JSON)', f.extra, 'Tham số riêng của model, gộp vào request. Mặc định app gửi prompt, duration, aspect_ratio, resolution.')),
+    h('div', { class: 'card' }, h('h2', {}, 'Add a provider'),
+      h('div', { class: 'grid' }, field('Kind', f.kind), field('ID', f.id), field('Name', f.label), field('API address', f.baseUrl, 'Must be https.'), field('Model', f.model, 'fal: the model endpoint ID, from the model page.'), field('API key', f.key),
+        field('Request limit per minute', f.rpm), field('Input price (USD per 1M tokens)', f.pin), field('Output price (USD per 1M tokens)', f.pout),
+        field('Video model preset', f.preset, 'The preset decides parameter names and supported lengths. Choosing one fills a suggestion into the Model field.'), field('Billed seconds per clip', f.fixed, 'Only when the model always makes clips of the same length: the app uses this number for quotes and the budget cap.'), field('Price per image megapixel (USD)', f.pmp, 'fal flux/schnell: $0.003 per megapixel (listed 17/10/2026), so this can stay blank. Other models need a value. A 576×1024 image is about 0.59 megapixels.'), field('Price per Nano Banana image (USD)', f.pimg, 'Nano Banana: $0.0398 per image. Pro: $0.15 per image (listed 4/12/2026), so this can stay blank. Other models need a value. The default model is fal-ai/nano-banana. Enter fal-ai/nano-banana-pro for Pro.'), field('Price per Lyria track (USD)', f.paud, 'Lyria 3 Pro: $0.08 per track (listed 5/12/2026), so this can stay blank. Other models need a value. The default model is fal-ai/lyria3/pro.'), field('Price per video second (USD)', f.usdPerSecond, 'The app uses this number for quotes and the budget cap. With a fal preset it can stay blank to use the listed price: Kling v3 Standard $0.084/s silent, $0.126/s with audio. Wan 2.7 $0.10 at 720p, $0.15 at 1080p. Veo 3.1 Lite 720p $0.05 with audio, $0.03 silent, 1080p $0.08 and $0.05. Veo 3.1 Fast $0.15 and $0.10. Veo 3.1 Standard $0.40 and $0.20. Image to video presets (Kling I2V, Veo I2V) use the same price as the matching text to video preset. Veo has audio by default: leave this field and the extra parameters blank to use the listed price. Set the extra parameter {"generate_audio": false} to turn audio off and the price follows. A different model needs a value entered here.'),
+        field('Extra parameters (JSON)', f.extra, 'Model specific parameters, merged into the request. By default the app sends prompt, duration, aspect_ratio and resolution.')),
       h('div', { class: 'row' }, save), msg),
-    h('div', { class: 'note' }, list.some((p) => p.kind !== 'openai-compat-text') ? 'Đã có nhà cung cấp video. Tên tham số và dạng kết quả khác nhau theo từng model: hãy chạy thử một lô nhỏ trước. Gemini Omni nhận tỉ lệ (9:16 hoặc 16:9) và độ nét từ lô, nhưng không cho chọn độ dài clip: ô "độ dài" chỉ dùng để báo giá, nên hãy điền "Số giây tính tiền mỗi clip" theo độ dài thực tế bạn thấy.' : demo ? 'Chưa có nhà cung cấp video. Chế độ chạy thử dùng nhà cung cấp giả để bạn xem trọn luồng.' : 'Chưa có nhà cung cấp video nên chưa chạy được lô thật. Hãy thêm một nhà cung cấp loại "Video (fal.ai)" hoặc "Video (Gemini Omni)".'));
+    h('div', { class: 'note' }, list.some((p) => p.kind !== 'openai-compat-text') ? 'A video provider is set up. Parameter names and result shapes differ per model, so run a small test batch first. Gemini Omni takes the aspect ratio (9:16 or 16:9) and resolution from the batch but does not let you pick the clip length: the length field is only for the quote, so set "Billed seconds per clip" to the actual length you see.' : demo ? 'No video provider yet. Demo mode uses a fake provider so you can see the full flow.' : 'No video provider yet, so real batches cannot run. Add a provider of kind "Video (fal.ai)" or "Video (Gemini Omni)".'));
   syncKind();
   return wrap;
 }

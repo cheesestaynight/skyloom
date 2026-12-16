@@ -20,22 +20,22 @@ describe('parseCron', () => {
     expect(validateCron('0 9 * * 1')).toBeUndefined();
   });
   it('rejects the wrong field count and out-of-range values', () => {
-    expect(validateCron('0 9 * *')).toMatch(/5 trường/);
-    expect(validateCron('0 9 * * 1 2')).toMatch(/5 trường/);
-    expect(validateCron('60 9 * * *')).toMatch(/phút/);
-    expect(validateCron('0 24 * * *')).toMatch(/giờ/);
-    expect(validateCron('0 9 0 * *')).toMatch(/ngày trong tháng/);
-    expect(validateCron('0 9 * 13 *')).toMatch(/tháng/);
-    expect(validateCron('0 9 * * 8')).toMatch(/ngày trong tuần/);
-    expect(validateCron('0 9 * * MON')).toMatch(/ngày trong tuần/);
+    expect(validateCron('0 9 * *')).toMatch(/5 fields/);
+    expect(validateCron('0 9 * * 1 2')).toMatch(/5 fields/);
+    expect(validateCron('60 9 * * *')).toMatch(/minute/);
+    expect(validateCron('0 24 * * *')).toMatch(/hour/);
+    expect(validateCron('0 9 0 * *')).toMatch(/day of month/);
+    expect(validateCron('0 9 * 13 *')).toMatch(/month/);
+    expect(validateCron('0 9 * * 8')).toMatch(/day of week/);
+    expect(validateCron('0 9 * * MON')).toMatch(/day of week/);
     expect(validateCron('')).toMatch(/cron/);
   });
   it('rejects bad steps, reversed ranges and empty parts', () => {
-    expect(validateCron('*/0 * * * *')).toMatch(/Bước nhảy/);
-    expect(validateCron('*/x * * * *')).toMatch(/Bước nhảy/);
-    expect(validateCron('10-5 * * * *')).toMatch(/ngược/);
-    expect(validateCron('0,,30 * * * *')).toMatch(/trống/);
-    expect(validateCron('0 9 * * 1-')).toMatch(/không hợp lệ/);
+    expect(validateCron('*/0 * * * *')).toMatch(/step/);
+    expect(validateCron('*/x * * * *')).toMatch(/step/);
+    expect(validateCron('10-5 * * * *')).toMatch(/reversed/);
+    expect(validateCron('0,,30 * * * *')).toMatch(/empty/);
+    expect(validateCron('0 9 * * 1-')).toMatch(/not valid/);
   });
   it('treats day-of-week 7 as Sunday, same as 0', () => {
     const sunday = new Date(Date.UTC(2026, 11, 6, 12, 0)); // a Sunday

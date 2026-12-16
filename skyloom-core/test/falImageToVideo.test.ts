@@ -129,7 +129,7 @@ describe('kling image-to-video preset', () => {
     expect(audio.estimate(video)).toBe(usd(8 * 0.126));
   });
 
-  it('accepts durations 3–15 and rejects 2 and 16 locally, with 0 requests sent for the rejects', async () => {
+  it('accepts durations 3 to 15 and rejects 2 and 16 locally, with 0 requests sent for the rejects', async () => {
     const s = await serve(queue());
     await kling(s.origin).run({ ...video, durationSec: 3 }, new AbortController().signal);
     await kling(s.origin).run({ ...video, durationSec: 15 }, new AbortController().signal);
@@ -138,7 +138,7 @@ describe('kling image-to-video preset', () => {
       const err = await kling(s.origin).run({ ...video, durationSec: d }, new AbortController().signal).catch((e) => e);
       expect(err).toBeInstanceOf(ProviderError);
       expect(err.retryable).toBe(false);
-      expect(err.message).toMatch(/3–15/);
+      expect(err.message).toMatch(/3 to 15/);
     }
     expect(s.log.filter((r) => r.method === 'POST')).toHaveLength(2);
   });

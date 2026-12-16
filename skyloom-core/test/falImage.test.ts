@@ -68,10 +68,10 @@ describe('image batches', () => {
     const s = await serve();
     const reg = new Registry();
     reg.register(mk(s.origin));
-    const spec = { ideas: ['a', 'b'], video: { durationSec: 5, aspect: '9:16' as const, resolution: '720p' as const }, kind: 'image' as const, noun: 'ảnh' };
+    const spec = { ideas: ['a', 'b'], video: { durationSec: 5, aspect: '9:16' as const, resolution: '720p' as const }, kind: 'image' as const, noun: 'image' };
     const est = estimateBatch(reg, spec);
     expect(est.perItem).toBe(usd(0.576 * 1.024 * 0.003));
-    expect(est.text).toContain('2 ảnh');
+    expect(est.text).toContain('2 image');
     const queue = new JobQueue({ registry: reg, budget: new Budget(usd(1)), strategy: 'cheapest', concurrency: 2, retry: { baseMs: 1 } });
     const { items } = await runBatch(queue, spec);
     expect(items.every((i) => i.ok)).toBe(true);

@@ -29,7 +29,7 @@ describe('schedules (step 7)', () => {
     const r = await s.createSchedule(input());
     expect(r.ok).toBe(true);
     if (!r.ok) throw new Error('expected ok');
-    expect(r.schedule).toMatchObject({ name: 'Clip sáng thứ 2', recipeId: 'idea-to-video', recipeName: 'Ý tưởng → Video', cron: '0 9 * * 1', enabled: true, autoRun: false, nextRunAt: MON_0900 });
+    expect(r.schedule).toMatchObject({ name: 'Clip sáng thứ 2', recipeId: 'idea-to-video', recipeName: 'Idea → Video', cron: '0 9 * * 1', enabled: true, autoRun: false, nextRunAt: MON_0900 });
     expect(r.schedule.id).toMatch(/^s-/);
     expect(await s.listSchedules()).toHaveLength(1);
     expect(await s.listPending()).toEqual([]); // creating a routine runs nothing
@@ -38,14 +38,14 @@ describe('schedules (step 7)', () => {
 
   it('validates name, recipe, body and cron at creation', async () => {
     const s = demo();
-    expect(await s.createSchedule(input({ name: ' ' }))).toMatchObject({ ok: false, error: expect.stringContaining('tên') });
+    expect(await s.createSchedule(input({ name: ' ' }))).toMatchObject({ ok: false, error: expect.stringContaining('display name') });
     expect(await s.createSchedule(input({ name: 'x'.repeat(101) }))).toMatchObject({ ok: false, error: expect.stringContaining('100') });
-    expect(await s.createSchedule(input({ recipeId: 'no-such-recipe' }))).toMatchObject({ ok: false, error: expect.stringContaining('Không tìm thấy công thức') });
-    expect(await s.createSchedule(input({ cron: '0 9 * *' }))).toMatchObject({ ok: false, error: expect.stringContaining('5 trường') });
-    expect(await s.createSchedule(input({ cron: '0 25 * * *' }))).toMatchObject({ ok: false, error: expect.stringContaining('giờ') });
+    expect(await s.createSchedule(input({ recipeId: 'no-such-recipe' }))).toMatchObject({ ok: false, error: expect.stringContaining('Recipe not found') });
+    expect(await s.createSchedule(input({ cron: '0 9 * *' }))).toMatchObject({ ok: false, error: expect.stringContaining('5 fields') });
+    expect(await s.createSchedule(input({ cron: '0 25 * * *' }))).toMatchObject({ ok: false, error: expect.stringContaining('hour') });
     expect(await s.createSchedule(input({ body: { ideas: ['a'], typo: 1 } }))).toMatchObject({ ok: false, error: expect.stringContaining('typo') });
-    expect(await s.createSchedule(input({ recipeId: 'blog-post-5-clips', body: { ideas: ['a', 'b'] } }))).toMatchObject({ ok: false, error: expect.stringContaining('đúng 5') });
-    expect(await s.createSchedule(input({ body: [] as unknown as Record<string, unknown> }))).toMatchObject({ ok: false, error: expect.stringContaining('đối tượng JSON') });
+    expect(await s.createSchedule(input({ recipeId: 'blog-post-5-clips', body: { ideas: ['a', 'b'] } }))).toMatchObject({ ok: false, error: expect.stringContaining('exactly 5') });
+    expect(await s.createSchedule(input({ body: [] as unknown as Record<string, unknown> }))).toMatchObject({ ok: false, error: expect.stringContaining('JSON object') });
     expect(await s.listSchedules()).toEqual([]);
   });
 
@@ -116,7 +116,7 @@ describe('schedules (step 7)', () => {
     if (!r.ok) throw new Error('expected ok');
     const fired = await s.tickSchedules(MON_0900);
     expect(fired[0]).toMatchObject({ lastResult: 'failed' });
-    expect(fired[0]!.lastError).toMatch(/\$10\/ngày/);
+    expect(fired[0]!.lastError).toMatch(/\$10 per day/);
     expect(await s.listPending()).toEqual([]);
     expect(await s.listQueue()).toEqual([]);
     // The tick itself resolved (did not throw) and the next run still advanced.
@@ -130,7 +130,7 @@ describe('schedules (step 7)', () => {
     const r = await s.createSchedule(input({ recipeId: 'idea-to-image', body: { ideas: ['x'] }, autoRun: true }));
     if (!r.ok) throw new Error('expected ok');
     const fired = await s.tickSchedules(MON_0900);
-    expect(fired[0]).toMatchObject({ lastResult: 'failed', lastError: expect.stringContaining('$10/ngày') });
+    expect(fired[0]).toMatchObject({ lastResult: 'failed', lastError: expect.stringContaining('$10 per day') });
     expect(await s.listQueue()).toEqual([]);
   });
 
@@ -140,7 +140,7 @@ describe('schedules (step 7)', () => {
     await s.createSchedule(input({ name: 'hai', recipeId: 'idea-to-image', body: { ideas: ['x'] } }));
     const fired = await s.tickSchedules(MON_0900); // resolves: the loop never throws
     expect(fired.map((x) => x.lastResult)).toEqual(['failed', 'failed']);
-    expect(fired[0]!.lastError).toMatch(/nhà cung cấp/);
+    expect(fired[0]!.lastError).toMatch(/provider/);
     expect(await s.listPending()).toEqual([]);
   });
 
@@ -167,9 +167,9 @@ describe('schedules (step 7)', () => {
     expect(changed.ok).toBe(true);
     if (!changed.ok) throw new Error('expected ok');
     expect(changed.schedule).toMatchObject({ cron: '30 8 * * *', nextRunAt: Date.UTC(2026, 11, 5, 8, 30) }); // strictly after the 08:30 creation minute: tomorrow
-    expect(await s.updateSchedule(id, { cron: 'nope' })).toMatchObject({ ok: false, error: expect.stringContaining('5 trường') });
-    expect(await s.updateSchedule(id, { recipeId: 'no-such' })).toMatchObject({ ok: false, error: expect.stringContaining('Không tìm thấy công thức') });
-    expect(await s.updateSchedule(id, { body: { ideas: [] } })).toMatchObject({ ok: false, error: expect.stringContaining('ít nhất một ý tưởng') });
+    expect(await s.updateSchedule(id, { cron: 'nope' })).toMatchObject({ ok: false, error: expect.stringContaining('5 fields') });
+    expect(await s.updateSchedule(id, { recipeId: 'no-such' })).toMatchObject({ ok: false, error: expect.stringContaining('Recipe not found') });
+    expect(await s.updateSchedule(id, { body: { ideas: [] } })).toMatchObject({ ok: false, error: expect.stringContaining('At least one idea') });
     const auto = await s.updateSchedule(id, { autoRun: true, name: 'Đổi tên' });
     expect(auto.ok).toBe(true);
     if (!auto.ok) throw new Error('expected ok');

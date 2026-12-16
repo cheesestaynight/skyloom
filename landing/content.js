@@ -1,56 +1,58 @@
-// Toàn bộ chữ và giá nằm ở đây. Tên thương hiệu: Skyloom. Giá đối thủ kiểm 12/12/2026 (đã gồm credit tạo video); Skyloom là phần mềm, clip tính vào tài khoản API của người dùng.
+// All copy and prices live here. Brand: Skyloom. Competitor prices checked 12 Dec 2026 (video credits included); Skyloom is software, and clips are billed to the user's own API account.
 window.CONTENT = {
   brand: "Skyloom",
   features: [
-    { title: "Video AI hàng loạt", text: "Mỗi dòng một ý tưởng, chạy cả danh sách một lượt, có báo giá trước và trần ngân sách.",
-      bullets: ["Tối đa 500 ý tưởng mỗi lô", "Kling, Wan và Gemini Omni", "Báo giá trước, trần ngân sách dừng đúng lúc"], media: "Video minh hoạ" },
-    { title: "Clip 3–15 giây, dọc hoặc ngang", text: "Clip ngắn chất lượng cao cho nội dung ngắn liên tục, chạy cả lô một lượt.",
-      bullets: ["Clip 3–15 giây", "Dọc 9:16 hoặc ngang 16:9", "Độ nét tới 1080p"], media: "Video minh hoạ" },
-    { title: "Tạo ảnh hàng loạt", text: "Mỗi dòng một mô tả, chạy cả danh sách một lượt.",
-      bullets: ["Độ nét 1K và 2K", "Cả lô trong một lượt", "Mỗi ảnh lưu kèm câu lệnh gốc"], media: "Ảnh minh hoạ" },
-    { title: "Tự thử lại và dự phòng", text: "Một clip lỗi không dừng cả lô: thử lại khi lỗi tạm, chuyển nhà cung cấp khác khi cần.",
-      bullets: ["Tự thử lại khi gặp lỗi tạm", "Tự chuyển nhà cung cấp khi lỗi", "Một clip lỗi không dừng cả lô"],
-      queue: [["Sóng biển lúc hoàng hôn", "Đang render"], ["Mở hộp sản phẩm từ trên xuống", "Đang tải về"], ["Núi lúc bình minh, sương tan", "Đang render"], ["Phố cổ về đêm", "✓ Xong"]] }
+    { title: "Batch AI video", text: "One idea per line, run the whole list in one go, with the cost shown up front and a budget cap.",
+      bullets: ["Up to 500 ideas per batch", "Kling, Wan and Gemini Omni", "Cost estimate first, budget cap stops on time"], media: "Sample video" },
+    { title: "Clips from 3 to 15 seconds, vertical or horizontal", text: "Short, high quality clips for a steady stream of short form content, run as one batch.",
+      bullets: ["Clips from 3 to 15 seconds", "Vertical 9:16 or horizontal 16:9", "Up to 1080p"], media: "Sample video" },
+    { title: "Batch image generation", text: "One prompt per line, run the whole list in one go.",
+      bullets: ["1K and 2K resolution", "The whole batch in one run", "Every image saved with its original prompt"], media: "Sample image" },
+    { title: "Automatic retries and fallback", text: "One failed clip does not stop the batch: temporary errors are retried, and the provider switches when needed.",
+      bullets: ["Automatic retry on temporary errors", "Automatic provider switch on failure", "One failed clip does not stop the batch"],
+      queue: [["Ocean waves at sunset", "Rendering"], ["Product unboxing, top down", "Downloading"], ["Mountain sunrise, mist clearing", "Rendering"], ["Old town at night", "✓ Done"]] }
   ],
   usecases: [
-    { title: "Video giới thiệu sản phẩm", text: "Dựng nhanh nhiều biến thể cho mỗi sản phẩm để thử quảng cáo, giữ nhân vật và bối cảnh nhất quán.",
-      bullets: ["Nhiều biến thể để thử nghiệm", "Một ý tưởng một clip, dễ so sánh", "Tăng số lượng video dễ dàng"], media: "Video dọc 9:16" },
-    { title: "Video theo kịch bản", text: "Viết kịch bản thành danh sách ý tưởng, mỗi cảnh một clip, chạy cả danh sách một lượt.",
-      bullets: ["Mỗi cảnh một clip", "Có tiếng với Gemini Omni, nâng 1080p", "Lịch sử lô lưu kèm câu lệnh gốc"], media: "Video dọc 9:16" },
-    { title: "Nội dung ngắn cho mạng xã hội", text: "Đổ danh sách ý tưởng vào hàng đợi và để phần mềm chạy song song, kể cả qua đêm.",
-      bullets: ["Chạy cả danh sách một lượt", "Tự thử lại khi lỗi, không dừng lô", "Kho lưu kèm câu lệnh gốc để nhân bản mẫu hiệu quả"], media: "Video dọc 9:16" }
+    { title: "Product videos", text: "Build many variants for each product to test ads, keeping the character and setting consistent.",
+      bullets: ["Many variants for testing", "One idea per clip, easy to compare", "Scale up video volume with ease"], media: "Vertical video 9:16" },
+    { title: "Scripted videos", text: "Turn a script into a list of ideas, one scene per clip, and run the whole list in one go.",
+      bullets: ["One scene per clip", "Sound with Gemini Omni, upscaled to 1080p", "Batch history saved with the original prompts"], media: "Vertical video 9:16" },
+    { title: "Short form social content", text: "Drop your list of ideas into the queue and let the software run them in parallel, even overnight.",
+      bullets: ["The whole list in one run", "Automatic retries, the batch never stalls", "Library keeps the original prompts so winners are easy to clone"], media: "Vertical video 9:16" }
   ],
-  // ti: tỉ lệ thanh (0–100) theo giá tháng. Giá đối thủ kiểm 12/12/2026, đã gồm credit tạo video.
+  // ti: bar ratio (0 to 100) by monthly price. Competitor prices checked 12 Dec 2026, video credits included.
   compare: [
-    { name: "Runway Pro", price: "913.000đ/tháng", note: "2.250 credit", ti: 100 },
-    { name: "Kling Pro", price: "849.000đ/tháng", note: "3.000 credit, hết hạn theo tháng", ti: 93 },
-    { name: "Skyloom", price: "299.000đ/tháng", note: "Phần mềm; clip theo giá gốc API của bạn (~6,3k/clip Lite), không markup, không hết hạn credit", ti: 33, chinh: true }
+    { name: "Runway Pro", price: "913,000 VND/month", note: "2,250 credits", ti: 100 },
+    { name: "Kling Pro", price: "849,000 VND/month", note: "3,000 credits, expiring monthly", ti: 93 },
+    { name: "Skyloom", price: "299,000 VND/month", note: "Software only; clips billed to your own API account at cost (about 6.3k VND per Lite clip), no markup, no expiring credits", ti: 33, chinh: true }
   ],
-  compareNote: "Giá đối thủ kiểm 12/12/2026, đã gồm credit tạo video. Skyloom là phần mềm: clip tính vào tài khoản API của bạn theo giá gốc, không markup, không hết hạn credit.",
+  compareNote: "Competitor prices checked 12 Dec 2026 and include video generation credits. Skyloom is software: clips are billed to your own API account at cost, with no markup and no expiring credits.",
   models: {
-    a: { label: "Mô hình A", desc: "Hình đẹp, clip 8 giây có âm thanh, tải bản 1080p." },
-    b: { label: "Mô hình B", desc: "Nhanh, nhẹ máy, chạy đều hàng trăm clip mỗi ngày." }
+    a: { label: "Model A", desc: "Best looking results, 8 second clips with sound, 1080p downloads." },
+    b: { label: "Model B", desc: "Fast and light, steady output of hundreds of clips a day." }
   },
-  // Giá theo kỳ hạn (nghìn đồng / tháng).
+  // Price by billing period (thousand VND per month).
   periods: [
-    { id: 1, label: "1 tháng", off: "" },
-    { id: 6, label: "6 tháng", off: "−20%" },
-    { id: 12, label: "1 năm", off: "−33%" }
+    { id: 1, label: "1 month", off: "" },
+    { id: 6, label: "6 months", off: "-20%" },
+    { id: 12, label: "1 year", off: "-33%" }
   ],
   plans: [
     { id: "pro", name: "Pro", price: { 1: 299, 6: 239, 12: 199 },
-      bullets: [[1, "Tối đa 500 ý tưởng mỗi lô"], [1, "Tải video không watermark"], [1, "Báo giá trước, trần ngân sách"], [1, "Cập nhật trong thời gian còn hạn"], [1, "Nâng video lên 1080p"], [0, "Công cụ phân tích video xu hướng"]] },
+      note: "About 20 finished clips a month at typical settings. API cost shown per run.",
+      bullets: [[1, "Up to 500 ideas per batch"], [1, "Downloads with no watermark"], [1, "Cost estimate first, budget cap"], [1, "Updates while your plan is active"], [1, "Upscale video to 1080p"], [0, "Trend video analysis tools"]] },
     { id: "unlimited", name: "Unlimited", hot: true, price: { 1: 499, 6: 399, 12: 329 },
-      bullets: [[1, "Không giới hạn số lô"], [1, "Mọi thứ của gói Pro"], [1, "Công cụ phân tích video xu hướng"], [1, "Tạo ảnh hàng loạt"], [1, "Hỗ trợ ưu tiên"], [1, "Nhận yêu cầu tính năng riêng"]] }
+      note: "For daily batches. API cost shown per run, always.",
+      bullets: [[1, "Unlimited batches"], [1, "Everything in Pro"], [1, "Trend video analysis tools"], [1, "Batch image generation"], [1, "Priority support"], [1, "Feature requests welcome"]] }
   ],
   comboOff: "20%",
   footer: {
     cols: [
-      ["Sản phẩm", [["Bản demo", "#tinh-nang"], ["Chi tiết", "#"], ["Bảng giá", "#chi-phi"], ["Tải về", "#"]]],
-      ["Hỗ trợ", [["Hỏi đáp", "#"], ["Hướng dẫn cài đặt", "#"], ["Yêu cầu máy", "#"], ["Liên hệ", "#"]]],
-      ["Tài khoản", [["Đăng nhập", "#"], ["Đăng ký", "#"], ["Quên mật khẩu", "#"]]]
+      ["Product", [["Demo", "#tinh-nang"], ["Details", "#"], ["Pricing", "#bang-gia"], ["Download", "#"]]],
+      ["Support", [["FAQ", "#"], ["Setup guide", "#"], ["System requirements", "#"], ["Contact", "#"]]],
+      ["Account", [["Sign in", "#"], ["Sign up", "#"], ["Forgot password", "#"]]]
     ],
-    legal: "Công cụ tự động hoá thao tác trên tài khoản của chính người dùng với các dịch vụ AI. Người dùng tự chịu trách nhiệm tuân thủ điều khoản của từng dịch vụ.",
-    company: "[Tên công ty] · [Mã số thuế] · [Địa chỉ] · [Điện thoại] · [Email]"
+    legal: "An automation tool that operates on the user's own accounts with AI services. Users are responsible for complying with each service's terms.",
+    company: "[Company name] · [Tax ID] · [Address] · [Phone] · [Email]"
   }
 };

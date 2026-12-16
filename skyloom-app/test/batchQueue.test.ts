@@ -29,7 +29,7 @@ describe('DurableBatchQueue (step 4)', () => {
     const [r1, r2, r3] = await Promise.all([q.waitFor(j1.job.id), q.waitFor(j2.job.id), q.waitFor(j3.job.id)]);
     expect(r1.job.status).toBe('done');
     expect(r2.job.status).toBe('failed');
-    expect(r2.job.error).toMatch(/10.*ngày|ngày.*10/);
+    expect(r2.job.error).toMatch(/\$10 per day/);
     expect(r3.job.status).toBe('done'); // the queue moved on past the failed job
     expect(ledger.spentToday(TODAY)).toBe(10_000_000);
   });
@@ -52,7 +52,7 @@ describe('DurableBatchQueue (step 4)', () => {
     expect(jobs).toHaveLength(2);
     const interrupted = jobs.find((j) => j.id === runningJob.id)!;
     expect(interrupted.status).toBe('failed');
-    expect(interrupted.error).toMatch(/khởi động lại/);
+    expect(interrupted.error).toMatch(/server restarted/);
     const wasQueued = jobs.find((j) => j.id === queuedJob.id)!;
     expect(wasQueued.status).toBe('done'); // queued jobs survive the restart and run
   });

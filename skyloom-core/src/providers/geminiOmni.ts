@@ -89,7 +89,7 @@ export function geminiOmniVideo(c: GeminiOmniConfig): Provider {
       if (call.kind !== 'video') throw new ProviderError(`${c.id} only serves video.`, { retryable: false });
       if (call.imageUrl) throw new ProviderError(`${c.id} is text-to-video only; it takes no first frame.`, { retryable: false });
       if (!ASPECTS.has(call.aspect)) throw new ProviderError(`${c.id} supports only 9:16 and 16:9, got ${call.aspect}.`, { retryable: false });
-      if (!Number.isInteger(call.durationSec) || call.durationSec < 3 || call.durationSec > 15) throw new ProviderError(`${c.id} supports clip lengths of 3–15 whole seconds, got ${call.durationSec}.`, { retryable: false });
+      if (!Number.isInteger(call.durationSec) || call.durationSec < 3 || call.durationSec > 15) throw new ProviderError(`${c.id} supports clip lengths of 3 to 15 whole seconds, got ${call.durationSec}.`, { retryable: false });
       const sig = AbortSignal.any([signal, AbortSignal.timeout(c.timeoutMs ?? 10 * 60_000)]);
       const delivery = c.delivery ?? 'uri';
       const headers = { 'content-type': 'application/json', 'x-goog-api-key': c.apiKey };

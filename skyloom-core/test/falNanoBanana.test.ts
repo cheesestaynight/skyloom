@@ -118,11 +118,11 @@ describe('nano banana batches', () => {
     const s = await serve();
     const reg = new Registry();
     reg.register(mk(s.origin));
-    const spec = { ideas: ['a', 'b'], video: { durationSec: 5, aspect: '9:16' as const, resolution: '720p' as const }, kind: 'image' as const, noun: 'ảnh', imagesPerIdea: 3 };
+    const spec = { ideas: ['a', 'b'], video: { durationSec: 5, aspect: '9:16' as const, resolution: '720p' as const }, kind: 'image' as const, noun: 'image', imagesPerIdea: 3 };
     const est = estimateBatch(reg, spec);
     expect(est.perItem).toBe(usd(0.0398 * 3));
     expect(est.total).toBe(usd(0.0398 * 3 * 2));
-    expect(est.text).toContain('3 ảnh mỗi ý tưởng');
+    expect(est.text).toContain('3 images per idea');
     const queue = new JobQueue({ registry: reg, budget: new Budget(usd(10)), strategy: 'cheapest', concurrency: 2, retry: { baseMs: 1 } });
     const { items } = await runBatch(queue, spec);
     expect(items).toHaveLength(6);
@@ -133,11 +133,11 @@ describe('nano banana batches', () => {
   it('1 image per idea is the default and keeps the old quote shape', () => {
     const reg = new Registry();
     reg.register(mk('http://x'));
-    const est = estimateBatch(reg, { ideas: ['a'], video: { durationSec: 5, aspect: '1:1' as const, resolution: '720p' as const }, kind: 'image' as const, noun: 'ảnh' });
+    const est = estimateBatch(reg, { ideas: ['a'], video: { durationSec: 5, aspect: '1:1' as const, resolution: '720p' as const }, kind: 'image' as const, noun: 'image' });
     expect(est.perItem).toBe(usd(0.0398));
     // formatUsd rounds amounts ≥ $0.01 to 2 decimals (existing behaviour, same as video quotes);
     // the micro-USD math underneath stays exact.
-    expect(est.text).toBe('1 ảnh × $0.04 ≈ $0.04');
+    expect(est.text).toBe('1 image × $0.04 ≈ $0.04');
   });
   it('10 images per idea quotes tenfold', () => {
     const reg = new Registry();

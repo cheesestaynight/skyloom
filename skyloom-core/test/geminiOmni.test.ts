@@ -48,13 +48,13 @@ describe('geminiOmniVideo', () => {
     expect(s.seen[0]!.body.response_format).toEqual({ type: 'video', aspect_ratio: '9:16', resolution: '360p', duration: '5s' });
     expect(s.seen[0]!.body).toMatchObject({ model: 'gemini-omni-1.2-flash', input: 'a marble' });
   });
-  it('sends the requested duration as "Ns" and refuses lengths outside 3–15 s', async () => {
+  it('sends the requested duration as "Ns" and refuses lengths outside 3 to 15 s', async () => {
     const s = await serve(() => ({ status: 200, body: inline }));
     await mk(s.base).run({ ...video, durationSec: 15 }, new AbortController().signal);
     expect(s.seen[0]!.body.response_format).toMatchObject({ duration: '15s' });
     const err = await mk(s.base).run({ ...video, durationSec: 20 }, new AbortController().signal).catch((e) => e);
     expect(err.retryable).toBe(false);
-    expect(err.message).toMatch(/3–15/);
+    expect(err.message).toMatch(/3 to 15/);
     expect(s.seen).toHaveLength(1);
   });
   it('sends delivery:uri by default, polls the file until ACTIVE, then downloads it with the key', async () => {

@@ -97,15 +97,15 @@ export class SpendLedger {
     };
   }
 
-  /** Throw (BudgetExceededError, Vietnamese, naming the cap) when `amount` no longer fits. */
+  /** Throw (BudgetExceededError, naming the cap) when `amount` no longer fits. */
   check(amount: MicroUsd, now: number = this.#now()): void {
     const dayLeft = this.remainingToday(now);
     if (amount > dayLeft) {
-      throw new BudgetExceededError(`Vượt trần $10/ngày: hôm nay đã tiêu ${fmt(this.spentToday(now))}, còn ${fmt(dayLeft)}, lô này cần ${fmt(amount)}.`);
+      throw new BudgetExceededError(`Over the $10 per day cap: ${fmt(this.spentToday(now))} spent today, ${fmt(dayLeft)} left, this batch needs ${fmt(amount)}.`);
     }
     const monthLeft = this.remainingThisMonth(now);
     if (amount > monthLeft) {
-      throw new BudgetExceededError(`Vượt trần $50/tháng: tháng này đã tiêu ${fmt(this.spentThisMonth(now))}, còn ${fmt(monthLeft)}, lô này cần ${fmt(amount)}.`);
+      throw new BudgetExceededError(`Over the $50 per month cap: ${fmt(this.spentThisMonth(now))} spent this month, ${fmt(monthLeft)} left, this batch needs ${fmt(amount)}.`);
     }
   }
 

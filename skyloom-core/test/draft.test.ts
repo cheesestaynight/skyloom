@@ -49,7 +49,7 @@ describe('draftIdeas', () => {
   it('throws when the LLM returns no usable idea', async () => {
     const r = new Registry();
     r.register(textProvider('```\n```'));
-    await expect(draftIdeas(r, 'brief', 3)).rejects.toThrow(/không trả về ý tưởng/);
+    await expect(draftIdeas(r, 'brief', 3)).rejects.toThrow(/returned no ideas/);
   });
   it('asks for image prompts in image mode', async () => {
     let system = '';

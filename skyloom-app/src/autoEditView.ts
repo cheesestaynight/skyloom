@@ -143,7 +143,13 @@ export async function autoEditView(api: SkyloomApi): Promise<HTMLElement> {
     const g = canvas.getContext('2d')!;
     const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
     const chunks: Blob[] = [];
-    const recorder = new MediaRecorder(canvas.captureStream(30), { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: plan.exportPreset === '1080p' ? 10_000_000 : 5_000_000 });
+    const stream = canvas.captureStream(30);
+    // Carry the clip audio into the export when the browser exposes it (Chrome does).
+    try {
+      const capture = (video as HTMLVideoElement & { captureStream?: () => MediaStream }).captureStream;
+      capture?.call(video).getAudioTracks().forEach((track) => stream.addTrack(track));
+    } catch { /* no audio track available: export stays silent, noted in the UI copy */ }
+    const recorder = new MediaRecorder(stream, { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: plan.exportPreset === '1080p' ? 10_000_000 : 5_000_000 });
     recorder.addEventListener('dataavailable', (e) => { if (e.data.size) chunks.push(e.data); });
     const done = new Promise<void>((resolve) => recorder.addEventListener('stop', () => resolve(), { once: true }));
 

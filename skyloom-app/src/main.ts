@@ -4,6 +4,7 @@ import type { QueueEvent } from 'skyloom-core';
 import { createDemoApi } from './demoApi.ts';
 import { createWebApi } from './webApi.ts';
 import { searchLibrary } from './library.ts';
+import { autoEditView } from './autoEditView.ts';
 import { recentFailedJobs } from './queueView.ts';
 import type { BatchOutcome, BatchRequest, ChatDraft, DraftRequest, EstimateResult, LibraryAsset, PendingBatch, ProviderInput, QueueJob, RecipeInfo, Schedule, ScheduleInput, SkyloomApi } from './shared/api.ts';
 
@@ -27,7 +28,7 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, 
 const field = (label: string, input: HTMLElement, hint?: string) => h('div', { class: 'fld' }, h('label', {}, label), input, ...(hint ? [h('div', { class: 'hint' }, hint)] : []));
 
 const root = document.getElementById('app')!;
-let tab: 'batch' | 'chat' | 'history' | 'providers' = 'batch';
+let tab: 'batch' | 'chat' | 'autoedit' | 'history' | 'providers' = 'batch';
 /** A Library image picked in History as the next batch's first frame: set by historyView, consumed by batchView. */
 let pendingFirstFrame: { runId: string; file: string; idea: string } | undefined;
 /** Queue poller for the batch tab: cleared when the tab is rebuilt or the page hides. */
@@ -58,15 +59,15 @@ async function render(): Promise<void> {
   // Leaving the Library tab stops its 2 s poll (the batch tab's poller stops itself when idle instead).
   if (tab !== 'history' && libraryTimer) { clearInterval(libraryTimer); libraryTimer = undefined; }
   const info = await api.info();
-  const body = tab === 'batch' ? await batchView() : tab === 'chat' ? await chatView() : tab === 'history' ? await historyView(info.mode === 'demo') : await providersView(info.mode === 'demo' || info.secureKeys, info.mode === 'demo');
+  const body = tab === 'batch' ? await batchView() : tab === 'chat' ? await chatView() : tab === 'autoedit' ? await autoEditView(api) : tab === 'history' ? await historyView(info.mode === 'demo') : await providersView(info.mode === 'demo' || info.secureKeys, info.mode === 'demo');
   root.replaceChildren(
     h('div', { class: 'app' },
       h('header', { class: 'top' },
         h('span', { class: 'brand' }, h('img', { src: './logo-mark.svg', alt: '', class: 'brand-mark' }), 'Skyloom'),
         h('span', { class: `badge${info.mode === 'demo' ? ' warn' : ''}` }, info.mode === 'demo' ? 'Demo' : info.mode === 'web' ? 'Web' : 'Desktop'),
         h('nav', { class: 'tabs', role: 'tablist' },
-          ...(['batch', 'chat', 'history', 'providers'] as const).map((t) =>
-            h('button', { role: 'tab', 'aria-selected': tab === t, onclick: () => { tab = t; void render(); } }, t === 'batch' ? 'Batches' : t === 'chat' ? 'Chat' : t === 'history' ? 'Library' : 'Providers'))),
+          ...(['batch', 'chat', 'autoedit', 'history', 'providers'] as const).map((t) =>
+            h('button', { role: 'tab', 'aria-selected': tab === t, onclick: () => { tab = t; void render(); } }, t === 'batch' ? 'Batches' : t === 'chat' ? 'Chat' : t === 'autoedit' ? 'Auto Edit' : t === 'history' ? 'Library' : 'Providers'))),
         ...(api.logout ? [h('button', { class: 'btn ghost', onclick: () => void api.logout!() }, 'Sign out')] : [])),
       ...(info.note ? [h('div', { class: 'note' }, info.note)] : []),
       body));

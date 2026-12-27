@@ -69,3 +69,27 @@ details summary { cursor: pointer; color: var(--accent); font-size: .9rem; }
 .mt12 { margin-top: 12px; }
 .filebtn { cursor: pointer; width: auto; margin: 0; color: var(--ink); }
 .preview { display: block; max-width: 220px; max-height: 280px; margin-top: 10px; border-radius: 10px; border: 1px solid var(--line); }
+
+/* Auto Edit: points, tasks, templates, stage. Sky cyan and loom purple. */
+.ae-points-head { margin-top: 10px; }
+.ae-points { font-family: Georgia, "Times New Roman", serif; font-weight: 700; font-size: 1.5rem; color: var(--accent); }
+.ae-progress { height: 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); margin: 12px 0 4px; overflow: hidden; }
+.ae-progress-fill { height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, #8be9ff, #6a58f0); transition: width .4s ease; }
+.ae-templates { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin-top: 14px; }
+.ae-template { border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; background: var(--surface-2); display: grid; gap: 8px; align-content: start; }
+.ae-template.selected { border-color: var(--btn); box-shadow: 0 0 0 2px var(--chip), 0 10px 24px rgba(70, 48, 200, .18); }
+.ae-template.locked { opacity: .82; }
+.ae-template-name { display: flex; align-items: center; gap: 10px; font-family: Georgia, "Times New Roman", serif; font-weight: 700; font-size: 1.12rem; }
+.ae-chips { margin-top: 2px; gap: 6px; }
+.ae-chip { font-size: .76rem; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--chip); color: var(--accent); }
+.ae-stage { position: relative; max-width: 380px; margin: 18px auto 6px; border-radius: 16px; overflow: hidden; background: #060914; aspect-ratio: 9 / 16; }
+.ae-video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ae-overlay { position: absolute; inset: 0; pointer-events: none; }
+.ae-logo { position: absolute; top: 4%; left: 5%; font-family: Georgia, "Times New Roman", serif; font-weight: 700; color: #8be9ff; background: rgba(20, 17, 43, .55); padding: 3px 10px; border-radius: 8px; }
+.ae-hook { position: absolute; top: 9%; left: 50%; transform: translateX(-50%); max-width: 88%; text-align: center; font-weight: 700; color: #fff; background: #4630c8; padding: 6px 14px; border-radius: 999px; }
+.ae-caption { position: absolute; left: 50%; transform: translateX(-50%); max-width: 88%; text-align: center; font-weight: 700; padding: 6px 14px; border-radius: 999px; line-height: 1.3; }
+.ae-cap-top { top: 16%; }
+.ae-cap-center { top: 50%; transform: translate(-50%, -50%); }
+.ae-cap-bottom { bottom: 9%; }
+.ae-watermark { position: absolute; right: 5%; bottom: 3.5%; font-size: .82rem; font-weight: 600; color: rgba(255, 255, 255, .88); text-shadow: 0 1px 6px rgba(6, 9, 20, .8); }
+@media (prefers-reduced-motion: reduce) { .ae-progress-fill { transition: none; } }

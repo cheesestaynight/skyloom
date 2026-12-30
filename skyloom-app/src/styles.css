@@ -93,3 +93,14 @@ details summary { cursor: pointer; color: var(--accent); font-size: .9rem; }
 .ae-cap-bottom { bottom: 9%; }
 .ae-watermark { position: absolute; right: 5%; bottom: 3.5%; font-size: .82rem; font-weight: 600; color: rgba(255, 255, 255, .88); text-shadow: 0 1px 6px rgba(6, 9, 20, .8); }
 @media (prefers-reduced-motion: reduce) { .ae-progress-fill { transition: none; } }
+
+/* Camera tools: preset buttons, ordered sequence chips, final prompt preview. */
+.cam-presets { margin-top: 4px; gap: 8px; }
+.cam-btn { padding: 7px 13px; border-radius: 999px; font-size: .9rem; }
+.cam-btn:hover { border-color: var(--btn); color: var(--accent); }
+.cam-seq { margin-top: 12px; gap: 8px; }
+.cam-chip { display: inline-flex; align-items: center; gap: 4px; font-size: .86rem; font-weight: 600; padding: 5px 6px 5px 12px; border-radius: 999px; background: var(--chip); color: var(--accent); border: 1px solid var(--line); }
+.cam-x { border: 0; background: none; cursor: pointer; color: var(--muted); font-size: 1rem; line-height: 1; padding: 2px 6px; border-radius: 999px; }
+.cam-x:hover { color: var(--bad); }
+.cam-preview { font-weight: 400; }
+.cam-preview-title { font-weight: 700; color: var(--accent); margin-bottom: 4px; }

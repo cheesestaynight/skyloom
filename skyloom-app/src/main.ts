@@ -5,7 +5,9 @@ import { createDemoApi } from './demoApi.ts';
 import { createWebApi } from './webApi.ts';
 import { searchLibrary } from './library.ts';
 import { autoEditView } from './autoEditView.ts';
-import { CAMERA_PRESETS, finalPrompts } from './camera.ts';
+import { CAMERA_PRESETS } from './camera.ts';
+import { composeFinalPrompts, type LockOptions } from './locks.ts';
+import { FRAME_MAX_BYTES, REF_MAX_BYTES, imageToDataUrl } from './imageCompress.ts';
 import { recentFailedJobs } from './queueView.ts';
 import type { BatchOutcome, BatchRequest, ChatDraft, DraftRequest, EstimateResult, LibraryAsset, PendingBatch, ProviderInput, QueueJob, RecipeInfo, Schedule, ScheduleInput, SkyloomApi } from './shared/api.ts';
 
@@ -135,14 +137,14 @@ async function batchView(): Promise<HTMLElement> {
             h('button', { class: 'cam-x', 'aria-label': `Remove ${label(id)} from the sequence`, onclick: () => { cameraSeq.splice(i, 1); syncCamera(); } }, '×')))),
       ...(cameraSeq.length ? [h('button', { class: 'btn ghost', onclick: () => { cameraSeq = []; syncCamera(); } }, 'Clear camera')] : []));
     const lines = ideas.value.split('\n').map((x) => x.trim()).filter(Boolean);
-    const finals = finalPrompts(lines, cameraSeq);
+    const finals = composeFinalPrompts(lines, cameraSeq, lockOptions());
     promptPreview.replaceChildren(
       h('div', { class: 'cam-preview-title' }, 'Final prompt preview'),
       ...(finals.length === 0
         ? [h('div', {}, 'Type an idea above to see the exact prompt that will be sent.')]
         : finals.map((t, i) => h('div', {}, finals.length > 1 ? `${i + 1}. ${t}` : t))),
       ...((expand as HTMLInputElement).checked && cameraSeq.length
-        ? [h('div', { class: 'hint' }, 'AI expansion is on: it may reword the idea, the camera instruction above is appended to it.')]
+        ? [h('div', { class: 'hint' }, 'AI expansion is on: it may reword the idea, the camera and lock instructions above are appended to it.')]
         : []));
   };
   const cameraField = field('Camera angle and movement',
@@ -151,14 +153,45 @@ async function batchView(): Promise<HTMLElement> {
         h('button', { class: 'btn ghost cam-btn', title: preset.direction, onclick: () => { cameraSeq.push(preset.id); syncCamera(); } }, preset.label))),
       cameraSeqBox, promptPreview),
     'Click presets in the order the camera should move. The sequence is written into the prompt as one continuous shot.');
+  let refs: string[] = [];
+  // Flow-style motion + character locks: strict prompt clauses, shown in the preview.
+  const lockTraverse = h('input', { type: 'checkbox' });
+  const lockNoTreadmill = h('input', { type: 'checkbox' });
+  const lockNoDup = h('input', { type: 'checkbox' });
+  const lockCount = h('input', { type: 'number', min: 0, max: 20, value: 1, 'aria-label': 'Exact character count' });
+  const lockHead = h('input', { type: 'checkbox' });
+  const lockHeadNote = h('input', { placeholder: 'e.g. right tip higher than the left', 'aria-label': 'Head shape note' });
+  const lockLeftRight = h('input', { type: 'checkbox' });
+  const lockOptions = (): LockOptions => ({
+    traverse: (lockTraverse as HTMLInputElement).checked,
+    noTreadmill: (lockNoTreadmill as HTMLInputElement).checked,
+    noDuplication: (lockNoDup as HTMLInputElement).checked,
+    characterCount: Number((lockCount as HTMLInputElement).value) || 0,
+    headFixed: (lockHead as HTMLInputElement).checked,
+    headNote: (lockHeadNote as HTMLInputElement).value,
+    leftToRight: (lockLeftRight as HTMLInputElement).checked,
+    referenceCount: refs.length,
+  });
+  const lockField = field('Motion and character locks',
+    h('div', {},
+      h('label', { class: 'check' }, lockTraverse, 'Traverse distinct objects step by step (each step lands on a new object)'),
+      h('label', { class: 'check' }, lockNoTreadmill, 'No treadmill: never move in place on one object'),
+      h('label', { class: 'check' }, lockNoDup, 'No character duplication or clones'),
+      h('div', { class: 'row' }, h('span', { class: 'hint' }, 'Exact character count in every frame (0 = off)'), lockCount),
+      h('label', { class: 'check' }, lockHead, 'Head shape fixed, identical to the start frame'),
+      lockHeadNote,
+      h('label', { class: 'check' }, lockLeftRight, 'Start at the left, end at the right (matches locked start and end frames)')),
+    'Locks are written into the prompt as strict clauses. Combine with the exact start frame, locked end frame and camera sequence. The final prompt preview below shows everything that will be sent.');
+  for (const el of [lockTraverse, lockNoTreadmill, lockNoDup, lockHead, lockLeftRight]) el.addEventListener('change', syncCamera);
+  lockCount.addEventListener('input', syncCamera);
+  lockHeadNote.addEventListener('input', syncCamera);
   ideas.addEventListener('input', syncCamera);
   expand.addEventListener('change', syncCamera);
   const count = h('input', { type: 'number', min: 1, max: 10, value: 1 });
   const countField = field('Images per idea', count, 'Image batches only, from 1 to 10.');
   const refNote = h('div', { class: 'hint', 'aria-live': 'polite' });
   const refInput = h('input', { type: 'file', accept: '.jpg,.jpeg,.png,.webp', multiple: true, hidden: true });
-  const refField = field('Reference images', h('label', { class: 'btn ghost filebtn' }, 'Choose images (JPG, PNG or WEBP, up to 50 MB)', refInput), 'Up to 14 images. Image batches send every selected image to Nano Banana edit (FLUX is skipped). Video batches send them to Muse Video 2.0 reference-to-video: name them @Image1, @Image2, ... in the prompt. Providers without reference support are skipped or blocked, never silently dropped. Picking more images adds to the selection.');
-  let refs: string[] = [];
+  const refField = field('Reference images', h('label', { class: 'btn ghost filebtn' }, 'Choose images (JPG, PNG or WEBP, oversized images are compressed automatically)', refInput), 'Up to 14 images. Image batches send every selected image to Nano Banana edit (FLUX is skipped). Video batches send them to Muse Video 2.0 reference-to-video: name them @Image1, @Image2, ... in the prompt. Providers without reference support are skipped or blocked, never silently dropped. Picking more images adds to the selection.');
   /** Read picked files as data URIs (the batch request carries them; no file-hosting service). Rejects wrong types and >50 MB files. */
   const importRefs = async (files: FileList | null): Promise<void> => {
     if (!files?.length) return;
@@ -172,11 +205,11 @@ async function batchView(): Promise<HTMLElement> {
     const skipped: string[] = [];
     for (const file of files) {
       if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) { skipped.push(`${file.name} (not JPG, PNG or WEBP)`); continue; }
-      if (file.size > 50 * 1024 * 1024) { skipped.push(`${file.name} (larger than 50 MB)`); continue; }
-      try { picked.push(await readAsDataUrl(file)); } catch { skipped.push(`${file.name} (could not be read)`); }
+      try { const r = await imageToDataUrl(file, REF_MAX_BYTES); picked.push(r.dataUrl); if (r.compressed) skipped.push(`${file.name} (compressed to fit)`); } catch (e) { skipped.push(`${file.name} (${(e as Error).message})`); }
     }
     refs = [...refs, ...picked].slice(0, 14);
-    refNote.textContent = [`Selected ${refs.length} reference images.${refs.length >= 14 ? ' Only the first 14 are kept.' : ''}`, ...(skipped.length ? [`Skipped: ${skipped.join('; ')}.`] : [])].join(' ');
+    refNote.textContent = [`Selected ${refs.length} reference images${refs.length ? ` (${refs.map((_, i) => `@Image${i + 1}`).join(', ')}: use these names in the prompt, for example \u201cthe character from @Image1 walks across\u201d)` : ''}.${refs.length >= 14 ? ' Only the first 14 are kept.' : ''}`, ...(skipped.length ? [`Notes: ${skipped.join('; ')}.`] : [])].join(' ');
+    syncCamera();
   };
   refInput.addEventListener('change', () => { void importRefs(refInput.files); refInput.value = ''; });
   const frameName = h('span', { class: 'idea' });
@@ -192,8 +225,11 @@ async function batchView(): Promise<HTMLElement> {
   const readImage = async (file: File | undefined, label: string): Promise<string | undefined> => {
     if (!file) return undefined;
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) { frameNote.textContent = `${label} must be JPG, PNG or WEBP.`; return undefined; }
-    if (file.size > 8 * 1024 * 1024) { frameNote.textContent = `${label} can be at most 8 MB.`; return undefined; }
-    return new Promise((resolve) => { const r = new FileReader(); r.onload = () => resolve(String(r.result)); r.onerror = () => resolve(undefined); r.readAsDataURL(file); });
+    try {
+      const r = await imageToDataUrl(file, FRAME_MAX_BYTES);
+      frameNote.textContent = r.compressed ? `${label} was oversized and has been compressed automatically to fit.` : '';
+      return r.dataUrl;
+    } catch (e) { frameNote.textContent = (e as Error).message; return undefined; }
   };
   const startInput = h('input', { type: 'file', accept: '.jpg,.jpeg,.png,.webp', hidden: true });
   const endInput = h('input', { type: 'file', accept: '.jpg,.jpeg,.png,.webp', hidden: true });
@@ -236,6 +272,26 @@ async function batchView(): Promise<HTMLElement> {
   const schedCreate = h('button', { class: 'btn' }, 'Add schedule');
   const list = h('ul', { class: 'items' });
   const summary = h('div', { class: 'summary', 'aria-live': 'polite' });
+  const progressText = h('div', { class: 'hint', 'aria-live': 'polite' }, 'No batch running.');
+  const progressFill = h('div', { class: 'ae-progress-fill' });
+  const progressBar = h('div', { class: 'ae-progress', role: 'progressbar', 'aria-label': 'Batch progress' }, progressFill);
+  let submitting = false;
+  let batchActive = false;
+  let runStartedAt = 0;
+  let runTotal = 0;
+  let runDone = 0;
+  const syncRunBtn = () => {
+    const busy = submitting || batchActive;
+    (runBtn as HTMLButtonElement).disabled = busy;
+    runBtn.textContent = submitting ? 'Submitting…' : batchActive ? 'Batch running…' : 'Run batch';
+    if (!busy) progressText.textContent = runTotal ? progressText.textContent : 'No batch running.';
+  };
+  const showProgress = (label: string) => {
+    const pct = runTotal ? Math.round((runDone / runTotal) * 100) : 0;
+    (progressFill as HTMLElement).style.width = `${batchActive || submitting ? Math.max(pct, 4) : pct}%`;
+    const elapsed = runStartedAt ? ` · ${Math.round((Date.now() - runStartedAt) / 1000)}s elapsed` : '';
+    progressText.textContent = `${label}${runTotal ? ` · ${runDone}/${runTotal} items finished` : ''}${elapsed}`;
+  };
   const runBtn = h('button', { class: 'btn' }, 'Run batch');
   const cancelBtn = h('button', { class: 'btn ghost', disabled: true }, 'Cancel');
   const estBtn = h('button', { class: 'btn ghost' }, 'See quote');
@@ -261,10 +317,13 @@ async function batchView(): Promise<HTMLElement> {
         h('span', { class: 'st bad' }, 'Failed'),
         h('span', { class: 'sub', title: j.error ?? '' }, `${j.error ?? 'The batch failed.'} · ${new Date(j.finishedAt ?? j.createdAt).toLocaleString('en-US')}`)))));
     const active = jobs.filter((j) => j.status === 'queued' || j.status === 'running');
+    batchActive = active.length > 0;
+    syncRunBtn();
     if (active.length === 0) {
       queueList.replaceChildren(h('li', {}, h('span', { class: 'hint' }, 'No batches waiting.')));
       return false;
     }
+    showProgress(active.some((j) => j.status === 'running') ? 'Batch running' : 'Batch waiting in queue');
     queueList.replaceChildren(...active.map((j, i) => h('li', {},
       h('span', { class: 'idea', title: j.request.ideas.join(' · ') }, `${j.request.ideas[0] ?? ''}${j.request.ideas.length > 1 ? ` (+${j.request.ideas.length - 1})` : ''}`),
       h('span', { class: 'st warn' }, j.status === 'running' ? 'Running' : `Waiting, position ${i + 1}`),
@@ -361,7 +420,7 @@ async function batchView(): Promise<HTMLElement> {
     const chain = m === 'chain';
     return {
       mode: m,
-      ideas: m === 'image' ? ideas.value.split('\n').map((s) => s.trim()).filter(Boolean) : finalPrompts(ideas.value.split('\n').map((s) => s.trim()).filter(Boolean), cameraSeq),
+      ideas: m === 'image' ? ideas.value.split('\n').map((s) => s.trim()).filter(Boolean) : composeFinalPrompts(ideas.value.split('\n').map((s) => s.trim()).filter(Boolean), cameraSeq, lockOptions()),
       durationSec: Number((dur as HTMLInputElement).value), aspect: (aspect as HTMLSelectElement).value as BatchRequest['aspect'],
       resolution: (res as HTMLSelectElement).value as BatchRequest['resolution'], expandWithText: (expand as HTMLInputElement).checked,
       budgetUsd: Number((budget as HTMLInputElement).value), strategy: (strategy as HTMLSelectElement).value as BatchRequest['strategy'],
@@ -383,11 +442,11 @@ async function batchView(): Promise<HTMLElement> {
   const jobIndex = (job: string) => Number(job.split('-')[1]);
   const off = api.onEvent((e: QueueEvent) => {
     const i = jobIndex(e.job);
-    if (e.type === 'start') setStatus(i, 'Running…', 'warn', `${e.provider}, attempt ${e.attempt}`);
+    if (e.type === 'start') { setStatus(i, 'Running…', 'warn', `${e.provider}, attempt ${e.attempt}`); showProgress('Batch running'); }
     else if (e.type === 'retry') setStatus(i, `Retrying in ${(e.waitMs / 1000).toFixed(1)}s`, 'warn', `${e.provider}: ${e.error}`);
     else if (e.type === 'fallback') setStatus(i, 'Switching provider', 'warn', `${e.from}: ${e.error}`);
-    else if (e.type === 'done' && e.job.startsWith('video')) setStatus(i, `Done, ${usdText(e.cost)}`, 'ok', e.provider);
-    else if (e.type === 'failed') setStatus(i, 'Failed', 'bad', e.error);
+    else if (e.type === 'done' && e.job.startsWith('video')) { runDone = Math.min(runTotal, runDone + 1); setStatus(i, `Done, ${usdText(e.cost)}`, 'ok', e.provider); showProgress('Batch running'); }
+    else if (e.type === 'failed') { runDone = Math.min(runTotal, runDone + 1); setStatus(i, 'Failed', 'bad', e.error); showProgress('Batch running'); }
   });
   window.addEventListener('pagehide', off, { once: true });
 
@@ -399,6 +458,11 @@ async function batchView(): Promise<HTMLElement> {
 
   estBtn.addEventListener('click', async () => { showEstimate(await api.estimate(request())); });
   runBtn.addEventListener('click', async () => {
+    if (submitting || batchActive) return; // duplicate submit guard: one batch at a time
+    submitting = true; syncRunBtn(); showProgress('Submitting batch');
+    try { await submitBatch(); } finally { submitting = false; syncRunBtn(); void refreshQueue(); }
+  });
+  const submitBatch = async (): Promise<void> => {
     const req = request();
     const est = await api.estimate(req);
     if (!est.ok) { showEstimate(est); return; }
@@ -414,20 +478,20 @@ async function batchView(): Promise<HTMLElement> {
         rows.set(idx, { st, sub }); list.append(h('li', {}, h('span', { class: 'idea', title: idea }, n > 1 ? `${idea}, image ${k + 1} of ${n}` : idea), st, sub));
       }
     });
-    (runBtn as HTMLButtonElement).disabled = true; (cancelBtn as HTMLButtonElement).disabled = false;
+    runTotal = req.ideas.length * n; runDone = 0; runStartedAt = Date.now(); batchActive = true; syncRunBtn(); showProgress('Batch running'); (cancelBtn as HTMLButtonElement).disabled = false;
     const out = await api.run(req);
-    (runBtn as HTMLButtonElement).disabled = false; (cancelBtn as HTMLButtonElement).disabled = true;
+    batchActive = false; runDone = runTotal; showProgress('Batch finished'); (cancelBtn as HTMLButtonElement).disabled = true; syncRunBtn();
     void refreshSpend(); void refreshQueue();
     if ('error' in out) { summary.className = 'summary msg err'; summary.textContent = out.error; return; }
     finish(out);
-  });
+  };
   cancelBtn.addEventListener('click', () => void api.cancel());
 
   function finish(out: BatchOutcome): void {
     out.items.forEach((it, i) => {
       if (it.ok) {
         const audioNote = it.audioFile ? ` · music: ${it.audioFile}` : it.audioError ? ` · music failed: ${it.audioError}` : it.audioUrl ? ` · music: ${it.audioUrl}` : '';
-        setStatus(i, `Done, ${usdText(it.costMicro ?? 0)}`, 'ok', `${it.provider}${it.attempts?.length ? ` · tried ${it.attempts.map((a) => `${a.provider} (error: ${a.error})`).join(', ')}` : ''}${it.file ? ` · saved ${it.file}` : it.downloadError ? ` · download failed: ${it.downloadError}` : it.mediaUrl ? ` · ${it.mediaUrl}` : ''}${audioNote}`);
+        setStatus(i, `Done, ${usdText(it.costMicro ?? 0)}`, 'ok', `${it.provider}${it.attempts?.length ? ` · tried ${it.attempts.map((a) => `${a.provider} (error: ${a.error})`).join(', ')}` : ''}${it.file ? ` · saved ${it.file}` : it.downloadError ? ` · download failed after retries: ${it.downloadError}${it.mediaUrl ? ` Clip link kept: ${it.mediaUrl}` : ''}` : it.mediaUrl ? ` · ${it.mediaUrl}` : ''}${audioNote}`);
       } else setStatus(i, 'Failed', 'bad', it.error);
     });
     const ok = out.items.filter((i) => i.ok).length;
@@ -443,13 +507,13 @@ async function batchView(): Promise<HTMLElement> {
         field('Maximum budget (USD)', budget, 'Hard stop when the cap is reached.'), field('Provider choice', strategy),
         field('Provider', providerSel, 'Pick one specific provider: the batch runs only through that provider, and an error stops it instead of switching. Leave it on automatic to follow the strategy.'),
         countField, refField, frameField, startField, endField),
-      cameraField,
+      cameraField, lockField,
       exactRow, frameNote, endWarn,
-      h('div', { class: 'row' }, refNote, h('button', { class: 'btn ghost', onclick: () => { refs = []; refNote.textContent = 'Reference images cleared.'; } }, 'Clear references')),
+      h('div', { class: 'row' }, refNote, h('button', { class: 'btn ghost', onclick: () => { refs = []; refNote.textContent = 'Reference images cleared.'; syncCamera(); } }, 'Clear references')),
       h('label', { class: 'check' }, expand, 'Use AI text to expand each idea into a shot description first'),
       audioRow, audioField,
       h('div', { class: 'row' }, estBtn, runBtn, cancelBtn), estimateBox, spendLine),
-    h('div', { class: 'card' }, h('h2', {}, 'Progress'), list, summary),
+    h('div', { class: 'card' }, h('h2', {}, 'Progress'), progressText, progressBar, list, summary),
     h('div', { class: 'card' }, h('h2', {}, 'Queue'), h('div', { class: 'hint' }, 'A new batch waits behind the running one instead of erroring. Spending caps are checked again when the batch starts.'), queueList),
     h('div', { class: 'card' }, h('h2', {}, 'Failed batches'), h('div', { class: 'hint' }, 'Interrupted batches (for example a server restart mid run) and failed batches appear here with the reason. Finished items stay in the Library.'), failedList),
     h('div', { class: 'card' }, h('h2', {}, 'Waiting for approval'), h('div', { class: 'hint' }, 'Webhook batches land here only after being quoted. Nothing has run yet. Approve to queue the batch, discard to drop it.'), pendingList, pendingMsg),
@@ -476,6 +540,7 @@ async function batchView(): Promise<HTMLElement> {
     frameField.toggleAttribute('hidden', image || !pendingFirstFrame || !!startFrame);
     frameName.textContent = pendingFirstFrame ? pendingFirstFrame.file : '';
     cameraField.toggleAttribute('hidden', image);
+    lockField.toggleAttribute('hidden', image);
     syncCamera();
     syncProviders();
     syncEndWarn();

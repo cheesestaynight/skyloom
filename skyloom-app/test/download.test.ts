@@ -22,7 +22,7 @@ async function serve(h: (url: string) => { status: number; type?: string; body?:
   close = () => new Promise((r) => server.close(() => r()));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
-const opt = { allowLoopbackHttp: true };
+const opt = { allowLoopbackHttp: true, sleep: async () => {} };
 
 describe('downloadVideo', () => {
   it('saves a video with the extension from its content type and leaves no .part file', async () => {
@@ -39,9 +39,9 @@ describe('downloadVideo', () => {
   });
   it('rejects HTML error pages, HTTP errors, and oversize files', async () => {
     const o = await serve((u) => u === '/html' ? { status: 200, type: 'text/html', body: '<html>' } : u === '/404' ? { status: 404 } : { status: 200, type: 'video/mp4', body: 'x'.repeat(100) });
-    await expect(downloadVideo(`${o}/html`, join(dir, 'a'), opt)).rejects.toThrow(/không phải video/);
+    await expect(downloadVideo(`${o}/html`, join(dir, 'a'), opt)).rejects.toThrow(/not a video/);
     await expect(downloadVideo(`${o}/404`, join(dir, 'a'), opt)).rejects.toThrow(/HTTP 404/);
-    await expect(downloadVideo(`${o}/big`, join(dir, 'a'), { ...opt, maxBytes: 10 })).rejects.toThrow(/giới hạn/);
+    await expect(downloadVideo(`${o}/big`, join(dir, 'a'), { ...opt, maxBytes: 10 })).rejects.toThrow(/size limit/);
     expect(await readdir(dir)).toEqual([]);
   });
   it('re-checks every redirect hop, so https cannot be downgraded to http', async () => {
@@ -118,5 +118,37 @@ describe('music beds (step 9)', () => {
     const out: BatchOutcome = { spentMicro: 0, cancelled: false, items: [{ idea: 'a', ok: true, file: 'videos/001.mp4', audioUrl: `${o}/t.mp3` }] };
     const res = await downloadBatch(out, dir, opt);
     expect(res.items[0]).toMatchObject({ file: 'videos/001.mp4', audioFile: 'audio/001.mp3' });
+  });
+});
+
+describe('download retry and resume', () => {
+  it('retries a transient 500 then succeeds', async () => {
+    let calls = 0;
+    const o = await serve(() => (++calls < 3 ? { status: 500 } : { status: 200, type: 'video/mp4', body: 'VIDEO' }));
+    const p = await downloadVideo(`${o}/v`, join(dir, 'r'), opt);
+    expect(await readFile(p, 'utf8')).toBe('VIDEO');
+    expect(calls).toBe(3);
+  });
+  it('resumes from partial bytes with Range after a dropped connection', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(join(dir, 'p.part'), 'VID');
+    let range = '';
+    const server = createServer((rq, rs) => {
+      range = String(rq.headers.range ?? '');
+      rs.writeHead(206, { 'content-type': 'video/mp4', 'content-range': 'bytes 3-7/8', 'content-length': '5' });
+      rs.end('EO123'.slice(0, 5));
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    close = () => new Promise((r) => server.close(() => r()));
+    const o = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const p = await downloadVideo(`${o}/v`, join(dir, 'p'), opt);
+    expect(range).toBe('bytes=3-');
+    expect(await readFile(p, 'utf8')).toBe('VIDEO123');
+  });
+  it('gives a clear error after retries and does not retry 404', async () => {
+    let calls = 0;
+    const o = await serve(() => { calls++; return { status: 404 }; });
+    await expect(downloadVideo(`${o}/v`, join(dir, 'x'), opt)).rejects.toThrow(/Download failed after 1 attempt: HTTP 404/);
+    expect(calls).toBe(1);
   });
 });

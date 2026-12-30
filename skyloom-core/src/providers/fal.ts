@@ -90,6 +90,8 @@ export function falVideo(c: FalVideoConfig): Provider {
       if (preset) {
         const why = presetUnservable(preset, call);
         if (why) throw new ProviderError(why, { retryable: false });
+      } else if (call.referenceImageUrls?.length && !c.buildInput) {
+        throw new ProviderError(`${c.id} uses a generic request shape with no known reference-image field; the reference images would be dropped. Use the Muse Video 2.0 (reference-to-video) preset.`, { retryable: false });
       } else if (call.endImageUrl && !c.buildInput) {
         throw new ProviderError(`${c.id} uses a generic request shape with no known end-frame field; the locked end frame would be dropped. Use a preset that supports an end frame (Kling image-to-video or Veo First + Last Frame).`, { retryable: false });
       }

@@ -185,7 +185,10 @@ export function validateBatch(r: BatchRequest): string | undefined {
       if (typeof r.firstFrameRef !== 'object' || r.firstFrameRef === null || !RUN_ID_RE.test(r.firstFrameRef.runId) || !FIRST_FRAME_FILE_RE.test(r.firstFrameRef.file)) return 'First frame is not valid.';
     }
   } else {
-    if (r.referenceImages !== undefined) return 'Reference images are only for image batches and image to video batches with Use exact start frame off.';
+    if (r.referenceImages !== undefined) {
+      const bad = validateReferenceImages(r.referenceImages);
+      if (bad) return bad;
+    }
     if (r.exactStartFrame !== undefined) return 'Use exact start frame is only for image to video batches.';
     if (r.endFrameImage !== undefined && r.firstFrameImage === undefined && r.firstFrameRef === undefined) return 'A locked end frame needs a start frame too: upload both images.';
     if (r.firstFrameImage !== undefined && r.firstFrameRef !== undefined) return 'Choose only one first frame: an uploaded image or a saved image.';
@@ -763,6 +766,7 @@ export class SkyloomService {
       ...(r.provider ? { provider: r.provider } : {}),
       ...(image ? { kind: 'image' as const, noun: 'image', ...(r.imagesPerIdea !== undefined ? { imagesPerIdea: r.imagesPerIdea } : {}), ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}),
       ...(chain ? { kind: 'chain' as const, ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}), ...((r.exactStartFrame ?? !!r.firstFrameImage) ? { exactStartFrame: true } : {}) } : {}),
+      ...(!image && !chain && r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}),
       ...(!image && r.firstFrameImage ? { firstFrameImage: r.firstFrameImage } : {}),
       ...(!image && r.endFrameImage ? { endFrameImage: r.endFrameImage } : {}),
       ...(r.audio ? { audio: { prompt: r.audio.prompt } } : {}),
@@ -787,11 +791,14 @@ export class SkyloomService {
     // A chain or first-frame batch needs an image-to-video provider: a text-to-video-only preset (Veo T2V, Kling T2V)
     // or Gemini Omni cannot serve it, so they do not count here.
     const needsFrame = r.mode === 'chain' || !!r.firstFrameImage || !!r.endFrameImage;
+    const hasRefs = r.mode === 'video' && !!r.referenceImages?.length;
     const canServe = (c: ProviderConfig): boolean => {
-      if (c.kind === 'gemini-omni-video') return !needsFrame;
+      if (c.kind === 'gemini-omni-video') return !needsFrame && !hasRefs;
       if (c.kind !== 'fal-video') return false;
       const pr = c.preset ? falPreset(c.preset) : undefined;
-      if (!pr) return true;
+      if (!pr) return !hasRefs;
+      if (pr.referenceImages) return hasRefs && !needsFrame;
+      if (hasRefs) return false;
       return needsFrame ? !pr.textToVideoOnly : !pr.imageToVideoOnly;
     };
     const all = (await this.#o.config.load()).filter((c) => c.kind === 'fal-video' || c.kind === 'gemini-omni-video');
@@ -803,8 +810,10 @@ export class SkyloomService {
       servable = withEnd;
     }
     if (all.length > 0 && servable.length === 0) {
-      return needsFrame
-        ? 'No video provider accepts a first frame. Add a fal image-to-video preset (Kling I2V or Veo I2V).'
+      return hasRefs
+        ? 'No video provider accepts reference images. Add the Muse Video 2.0 (reference-to-video) preset, or remove the reference images.'
+        : needsFrame
+        ? 'No video provider accepts a first frame. Add a fal image-to-video preset (Kling I2V, Veo I2V or Muse Video 2.0 image-to-video).'
         : 'The video providers you added only make video from an image and need a first frame.';
     }
     // A 1:1 batch can never succeed when no registered video provider takes 1:1
@@ -863,6 +872,8 @@ export class SkyloomService {
     if (!pr) return undefined;
     if (pr.textToVideoOnly && (spec.kind === 'chain' || spec.firstFrameImage)) return 'text to video only, does not accept a first frame';
     if (pr.imageToVideoOnly && spec.kind !== 'chain' && !spec.firstFrameImage) return 'image to video only, needs a first frame';
+    if (spec.kind !== 'chain' && spec.referenceImages?.length && !pr.referenceImages) return 'does not support reference images (they would be dropped)';
+    if (pr.referenceImages && !(spec.kind !== 'chain' && spec.referenceImages?.length)) return 'reference to video only, needs reference images (@Image1, ...)';
     if (spec.endFrameImage && !pr.endImageField) return 'does not support a locked end frame (it would be dropped)';
     if (pr.endImageRequired && !spec.endFrameImage) return 'needs both a first frame and a locked end frame';
     if (pr.durations && !pr.durations.includes(spec.video.durationSec)) return `Veo only makes ${pr.durations.join('/')} second clips`;
@@ -877,7 +888,7 @@ export class SkyloomService {
     const probe = spec.ideas[0] ?? '';
     // The probe carries a first frame for chain batches (a dummy that is never sent) and for fixed-frame
     // video batches, so each row prices its image-to-video leg — or says why it cannot serve it.
-    const mediaCall: VideoCall = { kind: 'video', prompt: probe, ...spec.video, ...(spec.kind === 'chain' ? { imageUrl: spec.firstFrameImage ?? CHAIN_PROBE_IMAGE } : spec.firstFrameImage ? { imageUrl: spec.firstFrameImage } : {}), ...(spec.endFrameImage ? { endImageUrl: spec.endFrameImage } : {}) };
+    const mediaCall: VideoCall = { kind: 'video', prompt: probe, ...spec.video, ...(spec.kind === 'chain' ? { imageUrl: spec.firstFrameImage ?? CHAIN_PROBE_IMAGE } : spec.firstFrameImage ? { imageUrl: spec.firstFrameImage } : {}), ...(spec.endFrameImage ? { endImageUrl: spec.endFrameImage } : {}), ...(spec.kind !== 'chain' && spec.referenceImages?.length ? { referenceImageUrls: [...spec.referenceImages] } : {}) };
     // Text expansion costs the same whatever video provider runs, so it is added to every row for comparability.
     // No text provider means "no expansion" (cost 0), not a failed quote — only NoProviderError is swallowed here.
     // A chain's still is priced with the same strategy the run will use, so the row total matches the run.

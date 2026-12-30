@@ -20,6 +20,8 @@ export interface VideoCall {
   imageUrl?: string;
   /** Optional locked last frame. Providers that cannot accept it must fail locally, never silently drop it. */
   endImageUrl?: string;
+  /** Optional reference images (Muse Video 2 reference-to-video, named @Image1, @Image2, ... in the prompt). Providers without reference support must fail locally, never silently drop them. */
+  referenceImageUrls?: string[];
 }
 export type Call = TextCall | ImageCall | VideoCall | AudioCall;
 

@@ -480,7 +480,9 @@ describe('fal nano banana provider', () => {
     expect(validateBatch(req({ mode: 'image', imagesPerIdea: 10 }))).toBeUndefined();
     expect(validateBatch(req({ mode: 'image', referenceImages: ['data:image/gif;base64,AAAA'] }))).toMatch(/JPG, PNG/);
     expect(validateBatch(req({ mode: 'image', referenceImages: [smallPng] }))).toBeUndefined();
-    expect(validateBatch(req({ referenceImages: [smallPng] }))).toMatch(/image batches/);
+    // Video batches accept reference images too (Muse Video 2.0 reference-to-video, @Image1, ...).
+    expect(validateBatch(req({ referenceImages: [smallPng] }))).toBeUndefined();
+    expect(validateBatch(req({ referenceImages: ['data:image/gif;base64,AAAA'] }))).toMatch(/JPG, PNG/);
   });
 
   it('image mode: quotes per image × count, runs N images per idea, edit endpoint with references', async () => {

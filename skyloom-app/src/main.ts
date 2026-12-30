@@ -5,6 +5,7 @@ import { createDemoApi } from './demoApi.ts';
 import { createWebApi } from './webApi.ts';
 import { searchLibrary } from './library.ts';
 import { autoEditView } from './autoEditView.ts';
+import { CAMERA_PRESETS, finalPrompts } from './camera.ts';
 import { recentFailedJobs } from './queueView.ts';
 import type { BatchOutcome, BatchRequest, ChatDraft, DraftRequest, EstimateResult, LibraryAsset, PendingBatch, ProviderInput, QueueJob, RecipeInfo, Schedule, ScheduleInput, SkyloomApi } from './shared/api.ts';
 
@@ -121,6 +122,37 @@ async function batchView(): Promise<HTMLElement> {
   const audioPrompt = h('input', { placeholder: 'e.g. cheerful background music, light ukulele, no lyrics', 'aria-label': 'Music description' });
   const audioField = field('Music bed', audioPrompt, 'One Lyria track per clip ($0.08 per track, made with Lyria via fal.ai). If the music fails, the clip still counts as a success.');
   const audioRow = h('label', { class: 'check' }, audioCheck, 'Add a music bed to each clip (Lyria, fal.ai)');
+  // Camera tools: click presets to build an ordered movement sequence for the clip.
+  let cameraSeq: string[] = [];
+  const cameraSeqBox = h('div', { class: 'row cam-seq', 'aria-live': 'polite' });
+  const promptPreview = h('div', { class: 'estimate cam-preview', 'aria-live': 'polite' });
+  const syncCamera = () => {
+    const label = (id: string) => CAMERA_PRESETS.find((x) => x.id === id)?.label ?? id;
+    cameraSeqBox.replaceChildren(
+      ...(cameraSeq.length === 0
+        ? [h('span', { class: 'hint' }, 'No camera move selected. The prompt is sent as written.')]
+        : cameraSeq.map((id, i) => h('span', { class: 'cam-chip' }, `${i + 1}. ${label(id)} `,
+            h('button', { class: 'cam-x', 'aria-label': `Remove ${label(id)} from the sequence`, onclick: () => { cameraSeq.splice(i, 1); syncCamera(); } }, '×')))),
+      ...(cameraSeq.length ? [h('button', { class: 'btn ghost', onclick: () => { cameraSeq = []; syncCamera(); } }, 'Clear camera')] : []));
+    const lines = ideas.value.split('\n').map((x) => x.trim()).filter(Boolean);
+    const finals = finalPrompts(lines, cameraSeq);
+    promptPreview.replaceChildren(
+      h('div', { class: 'cam-preview-title' }, 'Final prompt preview'),
+      ...(finals.length === 0
+        ? [h('div', {}, 'Type an idea above to see the exact prompt that will be sent.')]
+        : finals.map((t, i) => h('div', {}, finals.length > 1 ? `${i + 1}. ${t}` : t))),
+      ...((expand as HTMLInputElement).checked && cameraSeq.length
+        ? [h('div', { class: 'hint' }, 'AI expansion is on: it may reword the idea, the camera instruction above is appended to it.')]
+        : []));
+  };
+  const cameraField = field('Camera angle and movement',
+    h('div', {},
+      h('div', { class: 'row cam-presets' }, ...CAMERA_PRESETS.map((preset) =>
+        h('button', { class: 'btn ghost cam-btn', title: preset.direction, onclick: () => { cameraSeq.push(preset.id); syncCamera(); } }, preset.label))),
+      cameraSeqBox, promptPreview),
+    'Click presets in the order the camera should move. The sequence is written into the prompt as one continuous shot.');
+  ideas.addEventListener('input', syncCamera);
+  expand.addEventListener('change', syncCamera);
   const count = h('input', { type: 'number', min: 1, max: 10, value: 1 });
   const countField = field('Images per idea', count, 'Image batches only, from 1 to 10.');
   const refNote = h('div', { class: 'hint', 'aria-live': 'polite' });
@@ -329,7 +361,7 @@ async function batchView(): Promise<HTMLElement> {
     const chain = m === 'chain';
     return {
       mode: m,
-      ideas: ideas.value.split('\n').map((s) => s.trim()).filter(Boolean),
+      ideas: m === 'image' ? ideas.value.split('\n').map((s) => s.trim()).filter(Boolean) : finalPrompts(ideas.value.split('\n').map((s) => s.trim()).filter(Boolean), cameraSeq),
       durationSec: Number((dur as HTMLInputElement).value), aspect: (aspect as HTMLSelectElement).value as BatchRequest['aspect'],
       resolution: (res as HTMLSelectElement).value as BatchRequest['resolution'], expandWithText: (expand as HTMLInputElement).checked,
       budgetUsd: Number((budget as HTMLInputElement).value), strategy: (strategy as HTMLSelectElement).value as BatchRequest['strategy'],
@@ -411,6 +443,7 @@ async function batchView(): Promise<HTMLElement> {
         field('Maximum budget (USD)', budget, 'Hard stop when the cap is reached.'), field('Provider choice', strategy),
         field('Provider', providerSel, 'Pick one specific provider: the batch runs only through that provider, and an error stops it instead of switching. Leave it on automatic to follow the strategy.'),
         countField, refField, frameField, startField, endField),
+      cameraField,
       exactRow, frameNote, endWarn,
       h('div', { class: 'row' }, refNote, h('button', { class: 'btn ghost', onclick: () => { refs = []; refNote.textContent = 'Reference images cleared.'; } }, 'Clear references')),
       h('label', { class: 'check' }, expand, 'Use AI text to expand each idea into a shot description first'),
@@ -442,6 +475,8 @@ async function batchView(): Promise<HTMLElement> {
     for (const el of [audioRow, audioField]) el.toggleAttribute('hidden', image);
     frameField.toggleAttribute('hidden', image || !pendingFirstFrame || !!startFrame);
     frameName.textContent = pendingFirstFrame ? pendingFirstFrame.file : '';
+    cameraField.toggleAttribute('hidden', image);
+    syncCamera();
     syncProviders();
     syncEndWarn();
   };

@@ -14,7 +14,7 @@ import { encryptedKeyStore, jsonConfigStore, jsonLedgerStore, jsonLibraryStore, 
 import type { createAuth } from './auth.ts';
 import { createLimiter, parseCookies } from './auth.ts';
 import { aesCipher } from './crypto.ts';
-import { LOGIN_CSS, LOGIN_HTML, LOGIN_JS } from './loginPage.ts';
+import { LOGIN_CSS, LOGIN_HTML, LOGIN_JS, RESET_HTML, RESET_JS } from './loginPage.ts';
 
 export interface WebServerOptions {
   /** Persistent folder (a Railway volume): `config/` holds providers and encrypted keys, `runs/` holds finished batches. */
@@ -74,6 +74,8 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
   const ipLimiter = createLimiter(8);
   const globalLimiter = createLimiter(60); // blunts a spread-out guessing attempt that rotates client addresses
   const webhookLimiter = createLimiter(10, 60_000); // 10 webhook calls per recipe per minute, counted after the token checks out
+  const resetIpLimiter = createLimiter(8); // failed reset-token guesses per client
+  const resetGlobalLimiter = createLimiter(120); // blunts a spread-out token-guessing attempt
   let indexHtml: string | undefined;
 
   const clientId = (req: IncomingMessage): string => {
@@ -172,6 +174,32 @@ export function createWebServer(o: WebServerOptions): { server: Server; service:
       ipLimiter.ok(id);
       const s = o.auth.newSession();
       return json(req, res, 200, { ok: true }, { 'set-cookie': `${COOKIE}=${s.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${s.maxAgeSec}${isHttps(req) ? '; Secure' : ''}` });
+    }
+    // ---- one-time password reset: GET page + POST. The token comes from
+    // SKYLOOM_RESET_TOKEN (set server-side by the operator, never issued by the app);
+    // a successful reset persists the new scrypt hash to the data volume and spends
+    // the token for good. Disabled entirely when no token is configured.
+    if (method === 'GET' && path === '/reset') return send(req, res, 200, RESET_HTML, 'text/html; charset=utf-8');
+    if (method === 'GET' && path === '/reset.js') return send(req, res, 200, RESET_JS, 'text/javascript; charset=utf-8', { 'cache-control': 'public, max-age=3600' });
+    if (method === 'POST' && path === '/api/reset-password') {
+      if (!sameSiteOk(req)) return json(req, res, 403, { error: 'Invalid request.' });
+      if (!o.auth.resetEnabled) return json(req, res, 404, { error: 'Not found.' });
+      const id = clientId(req);
+      if (resetIpLimiter.blocked(id) || resetGlobalLimiter.blocked('all')) return json(req, res, 429, { error: 'Too many attempts. Try again later.' }, { 'retry-after': '900' });
+      const b = (await readJson(req)) as { token?: unknown; password?: unknown; confirm?: unknown };
+      if (typeof b.token !== 'string' || typeof b.password !== 'string' || b.token.length > 500 || b.password.length > 500) {
+        return json(req, res, 400, { error: 'Invalid request.' });
+      }
+      if (b.confirm !== undefined && b.confirm !== b.password) return json(req, res, 400, { error: 'Passwords do not match.' });
+      const r = await o.auth.resetPassword(b.token, b.password);
+      if (!r.ok) {
+        if (r.reason === 'weak-password') return json(req, res, 400, { error: 'Password must be at least 10 characters.' });
+        resetIpLimiter.fail(id); resetGlobalLimiter.fail('all');
+        return json(req, res, 401, { error: 'This reset link is invalid or has already been used.' });
+      }
+      resetIpLimiter.ok(id);
+      // Old sessions die with the credential change (see auth.ts); clear this browser's cookie too.
+      return json(req, res, 200, { ok: true }, { 'set-cookie': `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isHttps(req) ? '; Secure' : ''}` });
     }
     if (method === 'POST' && path === '/api/logout') {
       if (!sameSiteOk(req)) return json(req, res, 403, { error: 'Yêu cầu không hợp lệ.' });

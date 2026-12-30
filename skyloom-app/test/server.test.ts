@@ -1,10 +1,13 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createAuth, createLimiter, hashPassword } from '../server/auth.ts';
+import { createAuth, createLimiter, hashPassword, resetTokenFingerprint } from '../server/auth.ts';
+import type { PasswordResetRecord } from '../server/auth.ts';
 import { createWebServer } from '../server/app.ts';
+import { loadAuthOverride, saveAuthOverride } from '../server/passwordStore.ts';
 import { aesCipher } from '../server/crypto.ts';
 
 const SECRET = 'x'.repeat(40);
@@ -13,14 +16,18 @@ let base: string;
 let closeServer: (() => Promise<void>) | undefined;
 let nowMs = 1_800_000_000_000;
 
-async function start(over: { password?: string } = {}) {
+async function start(over: { password?: string; resetToken?: string; consumedResetTokenFingerprint?: string } = {}) {
   dir = await mkdtemp(join(tmpdir(), 'sky-web-'));
   await mkdir(join(dir, 'static', 'assets'), { recursive: true });
   await writeFile(join(dir, 'static', 'index.html'), '<!doctype html><html><head><title>S</title></head><body></body></html>');
   await writeFile(join(dir, 'static', 'assets', 'a.js'), 'console.log(1)');
   await writeFile(join(dir, 'static', 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
   await writeFile(join(dir, 'static', 'secret.txt'), 'nope');
-  const auth = createAuth({ user: 'owner', passwordHash: await hashPassword(over.password ?? 'correct horse battery'), secret: SECRET, now: () => nowMs });
+  const auth = createAuth({
+    user: 'owner', passwordHash: await hashPassword(over.password ?? 'correct horse battery'), secret: SECRET, now: () => nowMs,
+    ...(over.resetToken ? { resetToken: over.resetToken, onPasswordReset: (r: PasswordResetRecord) => saveAuthOverride(join(dir, 'data'), r) } : {}),
+    ...(over.consumedResetTokenFingerprint ? { consumedResetTokenFingerprint: over.consumedResetTokenFingerprint } : {}),
+  });
   const { server } = createWebServer({ dataDir: join(dir, 'data'), staticDir: join(dir, 'static'), auth, secret: SECRET, serviceOptions: { demo: true, demoDelayMs: 1, retryBaseMs: 1 } });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -129,6 +136,87 @@ describe('auth gate', () => {
     expect([413, 'reset']).toContain(big);
     const bad = await fetch(base + '/api/estimate', { method: 'POST', headers: { ...XHR, cookie }, body: '{not json' });
     expect(bad.status).toBe(400);
+  });
+});
+
+describe('one-time password reset', () => {
+  const TOKEN = 'reset-token-' + 'a'.repeat(52);
+  const NEW = 'a brand new password';
+
+  it('is disabled without SKYLOOM_RESET_TOKEN: page renders, POST is 404', async () => {
+    await start();
+    expect((await get('/reset')).status).toBe(200);
+    expect((await get('/reset.js')).status).toBe(200);
+    expect((await post('/api/reset-password', { token: TOKEN, password: NEW })).status).toBe(404);
+  });
+
+  it('spends the token once, persists only hash + fingerprint, kills old password and sessions', async () => {
+    await start({ resetToken: TOKEN });
+    const oldCookie = await login();
+    expect((await get('/api/info', oldCookie)).status).toBe(200);
+    // Wrong token, weak password and mismatched repeat all fail without spending the token.
+    expect((await post('/api/reset-password', { token: 'wrong-' + 'b'.repeat(52), password: NEW })).status).toBe(401);
+    expect((await post('/api/reset-password', { token: TOKEN, password: 'short' })).status).toBe(400);
+    expect((await post('/api/reset-password', { token: TOKEN, password: NEW, confirm: NEW + 'x' })).status).toBe(400);
+    const ok = await post('/api/reset-password', { token: TOKEN, password: NEW, confirm: NEW });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('set-cookie')).toMatch(/Max-Age=0/);
+    // Same token again: dead, even with another valid password.
+    expect((await post('/api/reset-password', { token: TOKEN, password: 'yet another password' })).status).toBe(401);
+    // Old password and pre-reset session are dead; the new password works.
+    expect((await post('/api/login', { user: 'owner', password: 'correct horse battery' })).status).toBe(401);
+    expect((await get('/api/info', oldCookie)).status).toBe(401);
+    expect((await post('/api/login', { user: 'owner', password: NEW })).status).toBe(200);
+    // The volume file holds a scrypt hash and the token fingerprint only, mode 0600.
+    const file = join(dir, 'data', 'config', 'auth-override.json');
+    const raw = await readFile(file, 'utf8');
+    expect(raw).not.toContain(TOKEN);
+    expect(raw).not.toContain(NEW);
+    const saved = JSON.parse(raw) as PasswordResetRecord;
+    expect(saved.passwordHash).toMatch(/^scrypt\$/);
+    expect(saved.consumedResetTokenFingerprint).toBe(createHash('sha256').update(TOKEN).digest('hex'));
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(await loadAuthOverride(join(dir, 'data'))).toEqual(saved);
+  });
+
+  it('survives a restart: override hash wins over env, spent token stays dead, a fresh token works', async () => {
+    await start({ resetToken: TOKEN });
+    expect((await post('/api/reset-password', { token: TOKEN, password: NEW })).status).toBe(200);
+    const saved = (await loadAuthOverride(join(dir, 'data')))!;
+    // Simulate main.ts after restart with the same env token still set.
+    const auth = createAuth({
+      user: 'admin', passwordHash: saved.passwordHash, secret: SECRET, resetToken: TOKEN,
+      consumedResetTokenFingerprint: saved.consumedResetTokenFingerprint,
+      onPasswordReset: async () => undefined,
+    });
+    expect(await auth.checkLogin('admin', NEW)).toBe(true);
+    expect(await auth.resetPassword(TOKEN, 'second new password')).toEqual({ ok: false, reason: 'invalid-token' });
+    const fresh = createAuth({
+      user: 'admin', passwordHash: saved.passwordHash, secret: SECRET, resetToken: 'fresh-token-' + 'c'.repeat(52),
+      consumedResetTokenFingerprint: saved.consumedResetTokenFingerprint,
+      onPasswordReset: async () => undefined,
+    });
+    expect(await fresh.resetPassword('fresh-token-' + 'c'.repeat(52), 'second new password')).toEqual({ ok: true });
+    expect(await fresh.checkLogin('admin', 'second new password')).toBe(true);
+  });
+
+  it('refuses a short reset token and a token with nowhere to persist', async () => {
+    expect(() => createAuth({ user: 'a', password: 'x', secret: SECRET, resetToken: 'short', onPasswordReset: async () => undefined })).toThrow(/RESET_TOKEN/);
+    expect(() => createAuth({ user: 'a', password: 'x', secret: SECRET, resetToken: TOKEN })).toThrow(/persistence/);
+    expect(resetTokenFingerprint(TOKEN)).toBe(createHash('sha256').update(TOKEN).digest('hex'));
+  });
+
+  it('a failed persist leaves the old password working and the token unspent', async () => {
+    let fail = true;
+    const auth = createAuth({
+      user: 'admin', passwordHash: await hashPassword('correct horse battery'), secret: SECRET, resetToken: TOKEN,
+      onPasswordReset: async () => { if (fail) throw new Error('disk full'); },
+    });
+    await expect(auth.resetPassword(TOKEN, NEW)).rejects.toThrow(/disk full/);
+    expect(await auth.checkLogin('admin', 'correct horse battery')).toBe(true);
+    fail = false;
+    expect(await auth.resetPassword(TOKEN, NEW)).toEqual({ ok: true });
+    expect(await auth.checkLogin('admin', NEW)).toBe(true);
   });
 });
 

@@ -57,11 +57,13 @@ Biến môi trường (đặt trong Railway → service → Variables):
 | `SKYLOOM_SECRET` | có | Chuỗi ngẫu nhiên từ 32 ký tự. Ký cookie đăng nhập và mã hoá khoá API lưu trên đĩa. **Đổi giá trị này thì khoá API đã lưu không giải mã được nữa** (phải nhập lại). |
 | `SKYLOOM_PASSWORD_HASH` | có (hoặc `SKYLOOM_PASSWORD`) | Mật khẩu đã băm. Tạo bằng `node scripts/hash-password.mjs 'mật khẩu của bạn'`. |
 | `SKYLOOM_USER` | không | Tên đăng nhập, mặc định `admin`. |
+| `SKYLOOM_RESET_TOKEN` | không | Token đặt lại mật khẩu **một lần** (từ 32 ký tự). Chỉ đặt khi cần reset, xem mục dưới. Không đặt thì trang reset tắt. |
 | `DATA_DIR` | không | Mặc định `/data`. Gắn một **Volume** vào `/data` để giữ cấu hình, khoá (đã mã hoá) và các lô đã chạy qua các lần deploy. |
 | `PORT` | do Railway đặt | |
 
 - Khoá API (fal...) nhập trong giao diện, tab "Nhà cung cấp"; lưu mã hoá AES-256-GCM trong `/data/config/keys.json`, không bao giờ trả ngược ra trình duyệt.
 - Kết quả lưu trong `/data/runs/<thời gian>/` và xem/tải ở tab "Lịch sử".
+- **Quên mật khẩu admin:** trên máy chủ tạo token ngẫu nhiên (`openssl rand -hex 32`), đặt vào `SKYLOOM_RESET_TOKEN` rồi khởi động lại. Mở `https://<domain>/reset#token=<token>` (phần sau dấu `#` không gửi lên máy chủ nên không lọt vào log), đặt mật khẩu mới từ 10 ký tự. Token dùng đúng một lần: dùng xong thì xoá biến này và khởi động lại; quên xoá cũng không dùng lại được vì máy chủ nhớ dấu vân tay của token đã dùng. Mật khẩu mới lưu dạng băm scrypt trong `/data/config/auth-override.json` (quyền 0600) và được ưu tiên hơn `SKYLOOM_PASSWORD_HASH`; muốn quay lại mật khẩu trong biến môi trường thì xoá file đó rồi khởi động lại. Đừng gửi token qua chat/email.
 - Bảo vệ: đăng nhập một người dùng, cookie HttpOnly + SameSite=Strict (+ Secure qua https), giới hạn đăng nhập sai theo địa chỉ và toàn cục, chặn CSRF (header riêng + kiểm tra Origin), CSP chặt, thông số bảo mật HTTP. Ai đăng nhập được là **tiêu được tiền trên khoá API của bạn**, nên dùng mật khẩu dài.
 - Chạy thử trên máy: `npm run build:web` rồi `SKYLOOM_SECRET=... SKYLOOM_PASSWORD_HASH=... DATA_DIR=./data node dist/server/main.cjs`.
 - Chỉ chạy một lô một lúc; lô chạy nền trên máy chủ nên đóng trình duyệt giữa chừng không làm mất lô (xem lại ở Lịch sử). Nếu máy chủ khởi động lại giữa lô thì lô đó dừng.

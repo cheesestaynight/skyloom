@@ -523,9 +523,15 @@ describe('chain batches (step 3)', () => {
 
   it('validates the new request shapes', () => {
     const ref = { runId: '2026-12-04T10-00-00-000Z', file: 'images/001.png' };
-    expect(validateBatch(req({ mode: 'chain', firstFrameRef: ref }))).toMatch(/creates its own first image/);
-    expect(validateBatch(req({ mode: 'chain', firstFrameImage: png }))).toMatch(/creates its own first image/);
-    expect(validateBatch(req({ mode: 'image', firstFrameRef: ref }))).toMatch(/only for video batches/);
+    expect(validateBatch(req({ mode: 'chain', firstFrameRef: ref }))).toBeUndefined(); // exact start frame from Library
+    expect(validateBatch(req({ mode: 'chain', exactStartFrame: true, firstFrameImage: png }))).toBeUndefined();
+    expect(validateBatch(req({ mode: 'chain', exactStartFrame: true }))).toMatch(/upload a start frame/);
+    expect(validateBatch(req({ mode: 'chain', exactStartFrame: false, firstFrameImage: png }))).toMatch(/would be ignored/);
+    expect(validateBatch(req({ mode: 'chain', exactStartFrame: true, firstFrameImage: png, referenceImages: [png] }))).toMatch(/Reference images cannot be sent/);
+    expect(validateBatch(req({ mode: 'chain', exactStartFrame: true, firstFrameImage: png, endFrameImage: png }))).toBeUndefined();
+    expect(validateBatch(req({ endFrameImage: png }))).toMatch(/needs a start frame/);
+    expect(validateBatch(req({ mode: 'image', endFrameImage: png }))).toMatch(/only for video/);
+    expect(validateBatch(req({ mode: 'image', firstFrameRef: ref }))).toMatch(/only for video and image to video batches/);
     expect(validateBatch(req({ firstFrameImage: png, firstFrameRef: ref }))).toMatch(/Choose only one first frame/);
     expect(validateBatch(req({ firstFrameRef: { runId: 'nope', file: 'images/001.png' } }))).toMatch(/not valid/);
     expect(validateBatch(req({ firstFrameRef: { runId: ref.runId, file: '../../etc/passwd' } }))).toMatch(/not valid/);
@@ -550,6 +556,18 @@ describe('chain batches (step 3)', () => {
       expect(it.mediaUrl).toMatch(/^mock:\/\/demo-video\//);
       expect(it.stillUrl).not.toBe(it.mediaUrl);
     }
+  });
+
+  it('exact start frame quotes and runs the clip only, no still leg, end frame accepted', async () => {
+    const s = new SkyloomService({ ...(({ keyStore, config }) => ({ keys: keyStore, config }))(memory()), demo: true, demoDelayMs: 1, retryBaseMs: 1 });
+    const r = req({ mode: 'chain', ideas: ['a'], exactStartFrame: true, firstFrameImage: png, endFrameImage: png });
+    const est = await s.estimate(r);
+    expect(est).toMatchObject({ ok: true, perItem: 50_000, total: 50_000 });
+    const out = await s.run(r);
+    if ('error' in out) throw new Error(out.error);
+    expect(out.items[0]).toMatchObject({ ok: true });
+    expect(out.items[0]!.stillUrl).toBeUndefined();
+    expect(out.spentMicro).toBe(50_000);
   });
 
   it('the budget cap is checked on the combined total, not per leg', async () => {

@@ -55,10 +55,14 @@ export interface BatchRequest {
   imagesPerIdea?: number;
   /** Image batches and chain batches: reference images for image-to-image (public https URLs or base64 data URIs). */
   referenceImages?: string[];
-  /** Video batches only: a fixed first frame (a data URI or public https URL). Chain batches generate their own still per idea instead. */
+  /** A fixed first frame (a data URI or public https URL): video batches, and chain batches with `exactStartFrame` on. */
   firstFrameImage?: string;
-  /** Video batches only: a saved Library image to use as the first frame (resolved server-side). Mutually exclusive with `firstFrameImage`. */
+  /** A saved Library image to use as the first frame (resolved server-side): video batches, and chain batches with `exactStartFrame` on. Mutually exclusive with `firstFrameImage`. */
   firstFrameRef?: FirstFrameRef;
+  /** Chain only, default on in the UI: animate the uploaded first frame exactly, no image regeneration. Off = old path (generate a still from the idea/reference images, then animate it). */
+  exactStartFrame?: boolean;
+  /** Optional locked last frame (data URI or public https URL) for video/chain batches. Providers without end-frame support are skipped or fail with a clear error; it is never silently dropped. */
+  endFrameImage?: string;
   /**
    * Optional music bed (step 9): one Lyria track per idea, same brief for every
    * item, $0.08/track flat. Off when absent. Video and chain batches only.

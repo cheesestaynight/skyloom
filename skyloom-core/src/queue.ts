@@ -114,7 +114,16 @@ export class JobQueue {
     const { maxAttempts } = this.#o.retry;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       signal.throwIfAborted();
-      const estimate = provider.estimate(call);
+      let estimate: MicroUsd;
+      try { estimate = provider.estimate(call); } catch (err) {
+        // A provider that cannot serve this exact call (e.g. no end-frame support, no reference
+        // images) is skipped in favour of the next candidate, never allowed to drop part of the
+        // request silently. A pinned provider was already checked in run() and fails there clearly.
+        const pe = err instanceof ProviderError ? err : new ProviderError(String((err as Error)?.message ?? err), { retryable: false, cause: err });
+        attempts.push({ provider: provider.id, attempt, error: pe.message, retryable: false });
+        this.#emit({ type: 'fallback', job, from: provider.id, error: pe.message });
+        return undefined;
+      }
       // Budget is checked before anything is sent. Exceeding it is final, not a reason to try another provider.
       const reservation = this.#o.budget.reserve(estimate);
       const releaseSlot = await st.sem.acquire();

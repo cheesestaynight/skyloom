@@ -80,3 +80,14 @@ describe('image batches', () => {
     expect(imageSize('16:9')).toEqual({ width: 1024, height: 576 });
   });
 });
+
+describe('reference images on FLUX', () => {
+  it('rejects references locally instead of silently dropping them', async () => {
+    const p = falImage({ id: 'flux', label: 'flux', apiKey: 'k', baseUrl: 'http://127.0.0.1:1' });
+    const call = { kind: 'image', prompt: 'x', width: 576, height: 1024, imageUrls: ['https://example.com/a.jpg', 'https://example.com/b.jpg', 'https://example.com/c.jpg', 'https://example.com/d.jpg'] } as const;
+    expect(() => p.estimate(call)).toThrow(/does not support reference images/);
+    const err = await p.run(call, new AbortController().signal).catch((e) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect(err.message).toMatch(/Nano Banana/);
+  });
+});

@@ -151,21 +151,43 @@ export function validateBatch(r: BatchRequest): string | undefined {
   if (!Number.isFinite(r.durationSec) || r.durationSec < 1 || r.durationSec > 120) return 'Clip length must be from 1 to 120 seconds.';
   if (!Number.isFinite(r.budgetUsd) || r.budgetUsd < 0 || r.budgetUsd > 100_000) return 'Budget is not valid.';
   if (r.provider !== undefined && (typeof r.provider !== 'string' || !ID.test(r.provider))) return 'Selected provider id is not valid.';
+  if (r.exactStartFrame !== undefined && typeof r.exactStartFrame !== 'boolean') return 'Use exact start frame must be on or off.';
+  if (r.endFrameImage !== undefined) {
+    if (r.mode === 'image') return 'An end frame is only for video and image to video batches.';
+    const bad = validateFirstFrameImage(r.endFrameImage);
+    if (bad) return bad.replace('first frame', 'end frame').replace('First frame', 'End frame');
+  }
   if (r.mode === 'image') {
     if (r.imagesPerIdea !== undefined && (!Number.isInteger(r.imagesPerIdea) || r.imagesPerIdea < 1 || r.imagesPerIdea > 10)) return 'Images per idea must be from 1 to 10.';
     if (r.referenceImages !== undefined) {
       const bad = validateReferenceImages(r.referenceImages);
       if (bad) return bad;
     }
-    if (r.firstFrameImage !== undefined || r.firstFrameRef !== undefined) return 'A first frame is only for video batches.';
+    if (r.firstFrameImage !== undefined || r.firstFrameRef !== undefined) return 'A first frame is only for video and image to video batches.';
+    if (r.exactStartFrame !== undefined) return 'Use exact start frame is only for image to video batches.';
   } else if (r.mode === 'chain') {
-    if (r.firstFrameImage !== undefined || r.firstFrameRef !== undefined) return 'An image to video chain creates its own first image for each idea, so it does not use an existing first frame.';
+    // Exact start frame (the UI default): the uploaded image is animated as-is, no regeneration.
+    // A first frame attached without the toggle means exact too; the old regenerate path is explicit off.
+    const exact = r.exactStartFrame ?? (r.firstFrameImage !== undefined || r.firstFrameRef !== undefined);
+    if (exact && r.firstFrameImage === undefined && r.firstFrameRef === undefined) return 'Use exact start frame is on: upload a start frame image, or turn it off to generate a still first.';
+    if (!exact && (r.firstFrameImage !== undefined || r.firstFrameRef !== undefined)) return 'A start frame image is attached but Use exact start frame is off, so it would be ignored. Turn it on to animate that exact image, or remove the start frame.';
+    if (exact && r.referenceImages?.length) return 'Reference images cannot be sent with Use exact start frame on (the start and end frames are the locked images). Remove the reference images, or turn Use exact start frame off to regenerate a still from them.';
     if (r.referenceImages !== undefined) {
       const bad = validateReferenceImages(r.referenceImages);
       if (bad) return bad;
     }
+    if (r.firstFrameImage !== undefined && r.firstFrameRef !== undefined) return 'Choose only one first frame: an uploaded image or a saved image.';
+    if (r.firstFrameImage !== undefined) {
+      const bad = validateFirstFrameImage(r.firstFrameImage);
+      if (bad) return bad;
+    }
+    if (r.firstFrameRef !== undefined) {
+      if (typeof r.firstFrameRef !== 'object' || r.firstFrameRef === null || !RUN_ID_RE.test(r.firstFrameRef.runId) || !FIRST_FRAME_FILE_RE.test(r.firstFrameRef.file)) return 'First frame is not valid.';
+    }
   } else {
-    if (r.referenceImages !== undefined) return 'Reference images are only for image batches.';
+    if (r.referenceImages !== undefined) return 'Reference images are only for image batches and image to video batches with Use exact start frame off.';
+    if (r.exactStartFrame !== undefined) return 'Use exact start frame is only for image to video batches.';
+    if (r.endFrameImage !== undefined && r.firstFrameImage === undefined && r.firstFrameRef === undefined) return 'A locked end frame needs a start frame too: upload both images.';
     if (r.firstFrameImage !== undefined && r.firstFrameRef !== undefined) return 'Choose only one first frame: an uploaded image or a saved image.';
     if (r.firstFrameImage !== undefined) {
       const bad = validateFirstFrameImage(r.firstFrameImage);
@@ -740,8 +762,9 @@ export class SkyloomService {
       ideas: r.ideas, video: { durationSec: r.durationSec, aspect: r.aspect, resolution: r.resolution }, expandWithText: r.expandWithText,
       ...(r.provider ? { provider: r.provider } : {}),
       ...(image ? { kind: 'image' as const, noun: 'image', ...(r.imagesPerIdea !== undefined ? { imagesPerIdea: r.imagesPerIdea } : {}), ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}),
-      ...(chain ? { kind: 'chain' as const, noun: 'image+video pair', ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}) } : {}),
-      ...(!image && !chain && r.firstFrameImage ? { firstFrameImage: r.firstFrameImage } : {}),
+      ...(chain ? { kind: 'chain' as const, ...(r.referenceImages?.length ? { referenceImages: r.referenceImages } : {}), ...((r.exactStartFrame ?? !!r.firstFrameImage) ? { exactStartFrame: true } : {}) } : {}),
+      ...(!image && r.firstFrameImage ? { firstFrameImage: r.firstFrameImage } : {}),
+      ...(!image && r.endFrameImage ? { endFrameImage: r.endFrameImage } : {}),
       ...(r.audio ? { audio: { prompt: r.audio.prompt } } : {}),
     };
   }
@@ -763,7 +786,7 @@ export class SkyloomService {
     if (r.mode === 'image') return undefined; // stills have no duration
     // A chain or first-frame batch needs an image-to-video provider: a text-to-video-only preset (Veo T2V, Kling T2V)
     // or Gemini Omni cannot serve it, so they do not count here.
-    const needsFrame = r.mode === 'chain' || !!r.firstFrameImage;
+    const needsFrame = r.mode === 'chain' || !!r.firstFrameImage || !!r.endFrameImage;
     const canServe = (c: ProviderConfig): boolean => {
       if (c.kind === 'gemini-omni-video') return !needsFrame;
       if (c.kind !== 'fal-video') return false;
@@ -772,7 +795,13 @@ export class SkyloomService {
       return needsFrame ? !pr.textToVideoOnly : !pr.imageToVideoOnly;
     };
     const all = (await this.#o.config.load()).filter((c) => c.kind === 'fal-video' || c.kind === 'gemini-omni-video');
-    const servable = all.filter(canServe);
+    let servable = all.filter(canServe);
+    // A locked end frame is never dropped: only providers whose preset has an end-frame field count.
+    if (r.endFrameImage) {
+      const withEnd = servable.filter((c) => c.kind === 'fal-video' && !!c.preset && !!falPreset(c.preset)?.endImageField);
+      if (all.length > 0 && withEnd.length === 0) return 'No video provider you added supports a locked end frame, so it would be dropped. Add Kling image-to-video or Veo First + Last Frame, or remove the end frame.';
+      servable = withEnd;
+    }
     if (all.length > 0 && servable.length === 0) {
       return needsFrame
         ? 'No video provider accepts a first frame. Add a fal image-to-video preset (Kling I2V or Veo I2V).'
@@ -834,6 +863,8 @@ export class SkyloomService {
     if (!pr) return undefined;
     if (pr.textToVideoOnly && (spec.kind === 'chain' || spec.firstFrameImage)) return 'text to video only, does not accept a first frame';
     if (pr.imageToVideoOnly && spec.kind !== 'chain' && !spec.firstFrameImage) return 'image to video only, needs a first frame';
+    if (spec.endFrameImage && !pr.endImageField) return 'does not support a locked end frame (it would be dropped)';
+    if (pr.endImageRequired && !spec.endFrameImage) return 'needs both a first frame and a locked end frame';
     if (pr.durations && !pr.durations.includes(spec.video.durationSec)) return `Veo only makes ${pr.durations.join('/')} second clips`;
     if (pr.aspects && !pr.aspects.includes(spec.video.aspect)) return `does not support aspect ratio ${spec.video.aspect}`;
     if (pr.resolutions && !pr.resolutions.includes(spec.video.resolution)) return `does not support resolution ${spec.video.resolution}`;
@@ -846,7 +877,7 @@ export class SkyloomService {
     const probe = spec.ideas[0] ?? '';
     // The probe carries a first frame for chain batches (a dummy that is never sent) and for fixed-frame
     // video batches, so each row prices its image-to-video leg — or says why it cannot serve it.
-    const mediaCall: VideoCall = { kind: 'video', prompt: probe, ...spec.video, ...(spec.kind === 'chain' ? { imageUrl: CHAIN_PROBE_IMAGE } : spec.firstFrameImage ? { imageUrl: spec.firstFrameImage } : {}) };
+    const mediaCall: VideoCall = { kind: 'video', prompt: probe, ...spec.video, ...(spec.kind === 'chain' ? { imageUrl: spec.firstFrameImage ?? CHAIN_PROBE_IMAGE } : spec.firstFrameImage ? { imageUrl: spec.firstFrameImage } : {}), ...(spec.endFrameImage ? { endImageUrl: spec.endFrameImage } : {}) };
     // Text expansion costs the same whatever video provider runs, so it is added to every row for comparability.
     // No text provider means "no expansion" (cost 0), not a failed quote — only NoProviderError is swallowed here.
     // A chain's still is priced with the same strategy the run will use, so the row total matches the run.
@@ -855,7 +886,7 @@ export class SkyloomService {
       try { text = registry.pick({ kind: 'text', prompt: probe }, strategy).cost; } catch (e) { if (!(e instanceof NoProviderError)) throw e; }
     }
     // A chain's still costs the same whatever video provider runs, so it is added to every row too.
-    const image = spec.kind === 'chain' ? registry.pick(imageCall(spec, probe), strategy).cost : 0;
+    const image = spec.kind === 'chain' && !spec.exactStartFrame ? registry.pick(imageCall(spec, probe), strategy).cost : 0;
     // Same for the music leg: one flat track per idea, provider-independent, added to every row
     // so each row's total matches the combined quote (the estimate's own audio line shows the split).
     const audio = spec.audio ? registry.pick(audioCall(spec), strategy).cost : 0;

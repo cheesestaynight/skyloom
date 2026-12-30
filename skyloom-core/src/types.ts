@@ -18,6 +18,8 @@ export interface VideoCall {
   resolution: '720p' | '1080p';
   /** Optional first frame (image-to-video): a public https URL, or a base64 data URI — fal accepts both for file inputs. */
   imageUrl?: string;
+  /** Optional locked last frame. Providers that cannot accept it must fail locally, never silently drop it. */
+  endImageUrl?: string;
 }
 export type Call = TextCall | ImageCall | VideoCall | AudioCall;
 

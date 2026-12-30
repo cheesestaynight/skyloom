@@ -76,12 +76,12 @@ describe('veo presets', () => {
     expect(() => mk(s.origin).estimate({ ...video, aspect: '1:1' })).toThrow(ProviderError);
   });
 
-  it('refuses image-to-video locally: a call carrying imageUrl fails with the step-3 message, 0 requests sent', async () => {
+  it('refuses image-to-video locally: a call carrying imageUrl fails locally, 0 requests sent', async () => {
     const s = await serve(queue());
     const err = await mk(s.origin).run({ ...video, imageUrl: 'https://example.com/first.jpg' }, new AbortController().signal).catch((e) => e);
     expect(err).toBeInstanceOf(ProviderError);
     expect(err.retryable).toBe(false);
-    expect(err.message).toMatch(/step 3/);
+    expect(err.message).toMatch(/text-to-video only/);
     expect(s.log).toHaveLength(0);
   });
 });

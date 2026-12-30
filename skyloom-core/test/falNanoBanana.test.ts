@@ -51,9 +51,9 @@ describe('falNanoBanana', () => {
   });
   it('reference images switch to the /edit endpoint with image_urls', async () => {
     const s = await serve();
-    await mk(s.origin).run({ ...img, imageUrls: [smallPng, 'https://example.com/ref.jpg'] }, new AbortController().signal);
+    await mk(s.origin).run({ ...img, imageUrls: [smallPng, 'https://example.com/ref1.jpg', 'https://example.com/ref2.jpg', 'https://example.com/ref3.jpg'] }, new AbortController().signal);
     expect(s.log[0]!.url).toBe('/fal-ai/nano-banana/edit');
-    expect(s.log[0]!.body).toMatchObject({ image_urls: [smallPng, 'https://example.com/ref.jpg'], prompt: 'a cat' });
+    expect(s.log[0]!.body).toMatchObject({ image_urls: [smallPng, 'https://example.com/ref1.jpg', 'https://example.com/ref2.jpg', 'https://example.com/ref3.jpg'], prompt: 'a cat' }); // all 4 references sent, none dropped
   });
   it('Pro edit endpoint is used for Pro with references', async () => {
     const s = await serve();

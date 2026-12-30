@@ -90,11 +90,14 @@ export function falVideo(c: FalVideoConfig): Provider {
       if (preset) {
         const why = presetUnservable(preset, call);
         if (why) throw new ProviderError(why, { retryable: false });
+      } else if (call.endImageUrl && !c.buildInput) {
+        throw new ProviderError(`${c.id} uses a generic request shape with no known end-frame field; the locked end frame would be dropped. Use a preset that supports an end frame (Kling image-to-video or Veo First + Last Frame).`, { retryable: false });
       }
       return usd(call.durationSec * rate(call));
     },
     async run(call: Call, signal: AbortSignal): Promise<Output> {
       if (call.kind !== 'video') throw new ProviderError(`${c.id} only serves video.`, { retryable: false });
+      this.estimate(call);
       const result = await queue.run(c.model, build(call), signal);
       const url = extract(result);
       if (!url) throw new ProviderError(`${c.id} finished without a video URL.`, { retryable: false });

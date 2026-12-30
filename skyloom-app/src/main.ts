@@ -46,7 +46,7 @@ function estimateNodes(r: EstimateResult, req: BatchRequest): (Node | string)[] 
   const nodes: (Node | string)[] = [`${r.text}${r.total / 1e6 > req.budgetUsd ? ': over budget, the last items will be skipped.' : ''}`];
   // The audio leg is its own line (the combined quote above already includes it).
   if (r.audio) nodes.push(h('div', {}, r.audio.text));
-  const unit = req.mode === 'chain' ? 'image+video pair' : 'clip';
+  const unit = req.mode === 'chain' && !req.exactStartFrame ? 'image+video pair' : 'clip';
   for (const row of r.breakdown ?? []) {
     nodes.push(h('div', {}, row.unavailable !== undefined
       ? `${row.label}: not available (${row.unavailable})`
@@ -93,7 +93,7 @@ async function batchView(): Promise<HTMLElement> {
   // A first frame picked in History: the batch starts from this saved image instead of generating one.
   if (pendingFirstFrame) {
     ideas.value = pendingFirstFrame.idea;
-    (mode as HTMLSelectElement).value = 'video';
+    (mode as HTMLSelectElement).value = 'chain';
   }
   const dur = h('input', { type: 'number', min: 1, max: 120, value: 8 });
   // A Veo provider is registered: warn that Veo only makes 4/6/8 s clips and never 1:1. The free number input stays; the server-side check remains the enforcer.
@@ -125,7 +125,7 @@ async function batchView(): Promise<HTMLElement> {
   const countField = field('Images per idea', count, 'Image batches only, from 1 to 10.');
   const refNote = h('div', { class: 'hint', 'aria-live': 'polite' });
   const refInput = h('input', { type: 'file', accept: '.jpg,.jpeg,.png,.webp', multiple: true, hidden: true });
-  const refField = field('Reference images', h('label', { class: 'btn ghost filebtn' }, 'Choose images (JPG, PNG or WEBP, up to 50 MB)', refInput), 'Up to 14 images, used to create images from references (Nano Banana edit).');
+  const refField = field('Reference images', h('label', { class: 'btn ghost filebtn' }, 'Choose images (JPG, PNG or WEBP, up to 50 MB)', refInput), 'Up to 14 images. Every selected image is sent to Nano Banana edit; FLUX does not support references, so it is skipped when references are attached. No image is silently dropped. Picking more images adds to the selection.');
   let refs: string[] = [];
   /** Read picked files as data URIs (the batch request carries them; no file-hosting service). Rejects wrong types and >50 MB files. */
   const importRefs = async (files: FileList | null): Promise<void> => {
@@ -143,12 +143,49 @@ async function batchView(): Promise<HTMLElement> {
       if (file.size > 50 * 1024 * 1024) { skipped.push(`${file.name} (larger than 50 MB)`); continue; }
       try { picked.push(await readAsDataUrl(file)); } catch { skipped.push(`${file.name} (could not be read)`); }
     }
-    refs = picked.slice(0, 14);
-    refNote.textContent = [`Selected ${refs.length} reference images.${picked.length > 14 ? ' Only the first 14 are kept.' : ''}`, ...(skipped.length ? [`Skipped: ${skipped.join('; ')}.`] : [])].join(' ');
+    refs = [...refs, ...picked].slice(0, 14);
+    refNote.textContent = [`Selected ${refs.length} reference images.${refs.length >= 14 ? ' Only the first 14 are kept.' : ''}`, ...(skipped.length ? [`Skipped: ${skipped.join('; ')}.`] : [])].join(' ');
   };
   refInput.addEventListener('change', () => { void importRefs(refInput.files); refInput.value = ''; });
   const frameName = h('span', { class: 'idea' });
   const frameField = field('First frame', h('div', { class: 'row' }, frameName, h('button', { class: 'btn ghost', onclick: () => { pendingFirstFrame = undefined; syncMode(); } }, 'Remove')), 'A saved Library image, used as the first frame for every clip in the batch.');
+  // True image-to-video: upload the exact start frame (and optionally a locked end frame).
+  // Exact is ON by default for chain batches; turning it off restores the old regenerate-a-still path.
+  const exactCheck = h('input', { type: 'checkbox', checked: true });
+  const exactRow = h('label', { class: 'check' }, exactCheck, 'Use exact start frame (animate the uploaded image as-is, no regeneration)');
+  let startFrame: string | undefined;
+  let endFrame: string | undefined;
+  const frameNote = h('div', { class: 'hint', 'aria-live': 'polite' });
+  const endWarn = h('div', { class: 'hint', 'aria-live': 'polite' });
+  const readImage = async (file: File | undefined, label: string): Promise<string | undefined> => {
+    if (!file) return undefined;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) { frameNote.textContent = `${label} must be JPG, PNG or WEBP.`; return undefined; }
+    if (file.size > 8 * 1024 * 1024) { frameNote.textContent = `${label} can be at most 8 MB.`; return undefined; }
+    return new Promise((resolve) => { const r = new FileReader(); r.onload = () => resolve(String(r.result)); r.onerror = () => resolve(undefined); r.readAsDataURL(file); });
+  };
+  const startInput = h('input', { type: 'file', accept: '.jpg,.jpeg,.png,.webp', hidden: true });
+  const endInput = h('input', { type: 'file', accept: '.jpg,.jpeg,.png,.webp', hidden: true });
+  const startName = h('span', { class: 'idea' }, 'No start frame chosen');
+  const endName = h('span', { class: 'idea' }, 'No end frame chosen (optional)');
+  startInput.addEventListener('change', async () => { const v = await readImage(startInput.files?.[0], 'Start frame'); if (v) { startFrame = v; startName.textContent = startInput.files![0]!.name; pendingFirstFrame = undefined; } startInput.value = ''; syncMode(); });
+  endInput.addEventListener('change', async () => { const v = await readImage(endInput.files?.[0], 'End frame'); if (v) { endFrame = v; endName.textContent = endInput.files![0]!.name; } endInput.value = ''; syncMode(); });
+  const startField = field('Start frame image', h('div', { class: 'row' }, h('label', { class: 'btn ghost filebtn' }, 'Choose start frame', startInput), startName, h('button', { class: 'btn ghost', onclick: () => { startFrame = undefined; startName.textContent = 'No start frame chosen'; syncMode(); } }, 'Remove')), 'This exact image becomes the first frame. It is not regenerated.');
+  const endField = field('End frame image (optional)', h('div', { class: 'row' }, h('label', { class: 'btn ghost filebtn' }, 'Choose end frame', endInput), endName, h('button', { class: 'btn ghost', onclick: () => { endFrame = undefined; endName.textContent = 'No end frame chosen (optional)'; syncMode(); } }, 'Remove')), 'Locks the last frame. Only Kling image-to-video and Veo First + Last Frame support it; other providers are skipped or blocked with a clear warning, never silently dropped.');
+  /** Warn before quoting/running when the locked end frame cannot be honoured by the chosen provider(s). */
+  const syncEndWarn = () => {
+    if (!endFrame) { endWarn.textContent = ''; return; }
+    const pinned = providers.find((p) => p.id === (providerSel as HTMLSelectElement).value);
+    const supports = (preset?: string) => !!preset && !!FAL_PRESETS.find((x) => x.id === preset)?.endImageField;
+    if (pinned) {
+      endWarn.textContent = supports(pinned.preset) ? '' : `Warning: ${pinned.label} does not support a locked end frame, so this batch will be blocked. Pick Kling image-to-video or Veo First + Last Frame, or remove the end frame. The end frame will not be silently dropped.`;
+      return;
+    }
+    const videoProviders = providers.filter((p) => p.kind === 'fal-video' || p.kind === 'gemini-omni-video');
+    const ok = videoProviders.filter((p) => supports(p.preset));
+    endWarn.textContent = videoProviders.length && ok.length === 0
+      ? 'Warning: no video provider you added supports a locked end frame, so this batch will be blocked. Add Kling image-to-video or Veo First + Last Frame, or remove the end frame.'
+      : ok.length < videoProviders.length ? `End frame locked: only providers that support it (${ok.map((p) => p.label).join(', ')}) will be used; the others are skipped so the end frame is never dropped.` : '';
+  };
   const estimateBox = h('div', { class: 'estimate', 'aria-live': 'polite' });
   const spendLine = h('div', { class: 'hint spend', 'aria-live': 'polite' });
   const queueList = h('ul', { class: 'items' });
@@ -298,8 +335,11 @@ async function batchView(): Promise<HTMLElement> {
       budgetUsd: Number((budget as HTMLInputElement).value), strategy: (strategy as HTMLSelectElement).value as BatchRequest['strategy'],
       ...((providerSel as HTMLSelectElement).value ? { provider: (providerSel as HTMLSelectElement).value } : {}),
       ...(image ? { imagesPerIdea: Math.min(10, Math.max(1, Number((count as HTMLInputElement).value) || 1)) } : {}),
-      ...((image || chain) && refs.length ? { referenceImages: [...refs] } : {}),
-      ...(m === 'video' && pendingFirstFrame ? { firstFrameRef: { runId: pendingFirstFrame.runId, file: pendingFirstFrame.file } } : {}),
+      ...((image || (chain && !(exactCheck as HTMLInputElement).checked)) && refs.length ? { referenceImages: [...refs] } : {}),
+      ...(chain ? { exactStartFrame: (exactCheck as HTMLInputElement).checked } : {}),
+      ...((m === 'video' || chain) && startFrame ? { firstFrameImage: startFrame } : {}),
+      ...((m === 'video' || chain) && !startFrame && pendingFirstFrame ? { firstFrameRef: { runId: pendingFirstFrame.runId, file: pendingFirstFrame.file } } : {}),
+      ...((m === 'video' || chain) && endFrame ? { endFrameImage: endFrame } : {}),
       ...(m !== 'image' && (audioCheck as HTMLInputElement).checked && (audioPrompt as HTMLInputElement).value.trim() ? { audio: { prompt: (audioPrompt as HTMLInputElement).value.trim() } } : {}),
     };
   };
@@ -370,8 +410,9 @@ async function batchView(): Promise<HTMLElement> {
         field('Create', mode), durField, field('Aspect ratio', aspect), field('Resolution', res),
         field('Maximum budget (USD)', budget, 'Hard stop when the cap is reached.'), field('Provider choice', strategy),
         field('Provider', providerSel, 'Pick one specific provider: the batch runs only through that provider, and an error stops it instead of switching. Leave it on automatic to follow the strategy.'),
-        countField, refField, frameField),
-      refNote,
+        countField, refField, frameField, startField, endField),
+      exactRow, frameNote, endWarn,
+      h('div', { class: 'row' }, refNote, h('button', { class: 'btn ghost', onclick: () => { refs = []; refNote.textContent = 'Reference images cleared.'; } }, 'Clear references')),
       h('label', { class: 'check' }, expand, 'Use AI text to expand each idea into a shot description first'),
       audioRow, audioField,
       h('div', { class: 'row' }, estBtn, runBtn, cancelBtn), estimateBox, spendLine),
@@ -390,14 +431,23 @@ async function batchView(): Promise<HTMLElement> {
     const chain = m === 'chain';
     for (const el of [dur, res]) el.closest('.fld')!.toggleAttribute('hidden', image);
     for (const el of [countField]) el.toggleAttribute('hidden', !image);
-    for (const el of [refField, refNote]) el.toggleAttribute('hidden', !(image || chain));
+    const exact = (exactCheck as HTMLInputElement).checked;
+    for (const el of [refField, refNote]) el.toggleAttribute('hidden', !(image || (chain && !exact)));
+    exactRow.toggleAttribute('hidden', !chain);
+    startField.toggleAttribute('hidden', !(chain && exact) && m !== 'video');
+    endField.toggleAttribute('hidden', image);
+    endWarn.toggleAttribute('hidden', image);
+    frameNote.toggleAttribute('hidden', image);
     // A still has no clip to put music under: the audio option is video/chain only.
     for (const el of [audioRow, audioField]) el.toggleAttribute('hidden', image);
-    frameField.toggleAttribute('hidden', m !== 'video' || !pendingFirstFrame);
+    frameField.toggleAttribute('hidden', image || !pendingFirstFrame || !!startFrame);
     frameName.textContent = pendingFirstFrame ? pendingFirstFrame.file : '';
     syncProviders();
+    syncEndWarn();
   };
   mode.addEventListener('change', syncMode);
+  exactCheck.addEventListener('change', syncMode);
+  providerSel.addEventListener('change', syncEndWarn);
   syncMode();
   return view;
 }

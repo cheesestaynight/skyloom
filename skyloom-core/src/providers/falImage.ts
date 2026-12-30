@@ -48,10 +48,12 @@ export function falImage(c: FalImageConfig): Provider {
     ...(c.rpm !== undefined ? { rpm: c.rpm } : {}),
     maxConcurrent: c.maxConcurrent ?? 3,
     estimate(call: Call): MicroUsd {
+      if (call.kind === 'image' && call.imageUrls?.length) throw new ProviderError(`${c.id} (FLUX) does not support reference images; none of the ${call.imageUrls.length} attached image(s) would be used. Use a Nano Banana provider, which receives every reference image.`, { retryable: false });
       return call.kind === 'image' ? usd(megapixels(call) * rate) : 0;
     },
     async run(call: Call, signal: AbortSignal): Promise<Output> {
       if (call.kind !== 'image') throw new ProviderError(`${c.id} only serves images.`, { retryable: false });
+      this.estimate(call);
       const result = await queue.run(model, {
         num_images: 1,
         image_size: { width: call.width ?? DEFAULT_SIZE, height: call.height ?? DEFAULT_SIZE },

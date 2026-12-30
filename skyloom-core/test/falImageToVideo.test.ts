@@ -152,3 +152,33 @@ describe('kling image-to-video preset', () => {
     expect(s.log).toHaveLength(0);
   });
 });
+
+describe('locked end frame', () => {
+  const end = 'https://cdn.example/last.jpg';
+  const kling = (baseUrl: string) => falVideo({ id: 'kling-i2v', label: 'kling i2v', apiKey: 'fal-secret', model: 'fal-ai/kling-video/v3/standard/image-to-video', preset: 'kling-v3-standard-i2v', baseUrl, pollIntervalMs: 1, sleep: async () => {} });
+  it('Kling sends start_image_url + end_image_url', async () => {
+    const s = await serve(queue());
+    await kling(s.origin).run({ ...video, durationSec: 5, endImageUrl: end }, new AbortController().signal);
+    expect(s.log[0]!.body).toMatchObject({ start_image_url: frame, end_image_url: end });
+  });
+  it('Veo I2V rejects an end frame locally, 0 requests, clear error', async () => {
+    const s = await serve(queue());
+    const err = await mk(s.origin).run({ ...video, endImageUrl: end }, new AbortController().signal).catch((e) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect(err.message).toMatch(/does not support a locked end frame/);
+    expect(s.log).toHaveLength(0);
+    expect(() => mk(s.origin).estimate({ ...video, endImageUrl: end })).toThrow(/locked end frame/);
+  });
+  it('Veo First + Last Frame sends first_frame_url + last_frame_url and requires both', async () => {
+    const s = await serve(queue());
+    const p = falVideo({ id: 'veo-fl', label: 'veo fl', apiKey: 'k', model: 'fal-ai/veo3.1/first-last-frame-to-video', preset: 'veo-3.1-first-last-frame', baseUrl: s.origin, pollIntervalMs: 1, sleep: async () => {} });
+    await p.run({ ...video, endImageUrl: end }, new AbortController().signal);
+    expect(s.log[0]!.url).toBe('/fal-ai/veo3.1/first-last-frame-to-video');
+    expect(s.log[0]!.body).toMatchObject({ first_frame_url: frame, last_frame_url: end, duration: '8s' });
+    expect(() => p.estimate(video)).toThrow(/needs both/);
+  });
+  it('generic fal shape rejects an end frame instead of dropping it', () => {
+    const p = falVideo({ id: 'gen', label: 'gen', apiKey: 'k', model: 'vendor/model', usdPerSecond: 0.1, baseUrl: 'http://x' });
+    expect(() => p.estimate({ ...video, endImageUrl: end })).toThrow(/would be dropped/);
+  });
+});

@@ -43,6 +43,10 @@ export interface FalPreset {
   imageToVideoOnly?: boolean;
   /** Request field carrying the first frame. Default `image_url`; Kling I2V uses `start_image_url`. */
   imageField?: string;
+  /** Request field carrying the locked last frame, when this endpoint supports one. Absent = end frame unsupported. */
+  endImageField?: string;
+  /** The endpoint requires both first and last frames (Veo first-last-frame). */
+  endImageRequired?: boolean;
   /** Send an `aspect_ratio` field. Default true; Kling I2V has no such parameter (the aspect comes from the image). */
   aspectRatio?: boolean;
   source: string;
@@ -63,7 +67,7 @@ export const FAL_PRESETS: readonly FalPreset[] = [
     // and prices ($0.084/s silent, $0.126/s audio) match T2V. Audio defaults to OFF in our body, as for T2V.
     seconds: [3, 15], durationType: 'string', resolution: false, maxPrompt: 2500,
     fields: { generate_audio: false }, usdPerSecond: { default: { audio: 0.126, silent: 0.084 } }, priceAssumes: {},
-    imageToVideoOnly: true, imageField: 'start_image_url', aspectRatio: false,
+    imageToVideoOnly: true, imageField: 'start_image_url', endImageField: 'end_image_url', aspectRatio: false,
     source: 'https://fal.ai/models/fal-ai/kling-video/v3/standard/image-to-video/llms.txt',
   },
   {
@@ -130,6 +134,16 @@ export const FAL_PRESETS: readonly FalPreset[] = [
     aspects: ['16:9', '9:16'], resolutions: ['720p', '1080p', '4k'], imageToVideoOnly: true,
     source: 'https://fal.ai/models/fal-ai/veo3.1/image-to-video/llms.txt',
   },
+  {
+    id: 'veo-3.1-first-last-frame', label: 'Veo 3.1 First + Last Frame', model: 'fal-ai/veo3.1/first-last-frame-to-video',
+    // Dedicated fal endpoint (checked 2026-12-29): first_frame_url + last_frame_url, both required,
+    // durations 4/6/8 s, 720p/1080p, 16:9/9:16, $0.40/s with audio / $0.20/s silent at 720p and 1080p.
+    seconds: [4, 8], durations: [4, 6, 8], durationType: 'string-s', resolution: true, maxPrompt: 20000,
+    fields: { generate_audio: true }, usdPerSecond: { '720p': { audio: 0.4, silent: 0.2 }, '1080p': { audio: 0.4, silent: 0.2 } }, priceAssumes: {},
+    aspects: ['16:9', '9:16'], resolutions: ['720p', '1080p'], imageToVideoOnly: true,
+    imageField: 'first_frame_url', endImageField: 'last_frame_url', endImageRequired: true,
+    source: 'https://fal.ai/models/fal-ai/veo3.1/first-last-frame-to-video/api',
+  },
 ];
 
 export const falPreset = (id: string): FalPreset | undefined => FAL_PRESETS.find((p) => p.id === id);
@@ -164,7 +178,9 @@ export function presetUnservable(p: FalPreset, c: VideoCall): string | undefined
   } else if (!Number.isInteger(d) || d < p.seconds[0] || d > p.seconds[1]) {
     return `${p.label} accepts ${p.seconds[0]} to ${p.seconds[1]} whole seconds, got ${d}.`;
   }
-  if (p.textToVideoOnly && c.imageUrl) return `${p.label} is text-to-video only; image-to-video arrives in step 3.`;
+  if (p.textToVideoOnly && c.imageUrl) return `${p.label} is text-to-video only; it does not accept a first frame.`;
+  if (c.endImageUrl && !p.endImageField) return `${p.label} does not support a locked end frame. Choose Kling image-to-video or Veo First + Last Frame, or remove the end frame.`;
+  if (p.endImageRequired && !c.endImageUrl) return `${p.label} needs both a first frame and a locked end frame.`;
   if (p.imageToVideoOnly && !c.imageUrl) return `${p.label} is image-to-video only; it needs a first frame.`;
   if (p.aspects && !p.aspects.includes(c.aspect)) return `${p.label} supports aspect ratios ${p.aspects.join(', ')}, got ${c.aspect}.`;
   if (p.resolutions && !p.resolutions.includes(c.resolution)) return `${p.label} supports resolutions ${p.resolutions.join(', ')}, got ${c.resolution}.`;
@@ -183,5 +199,6 @@ export function presetInput(p: FalPreset, c: VideoCall): Record<string, unknown>
     ...(p.aspectRatio !== false ? { aspect_ratio: c.aspect } : {}),
     ...(p.resolution ? { resolution: c.resolution } : {}),
     ...(c.imageUrl ? { [p.imageField ?? 'image_url']: c.imageUrl } : {}),
+    ...(c.endImageUrl && p.endImageField ? { [p.endImageField]: c.endImageUrl } : {}),
   };
 }

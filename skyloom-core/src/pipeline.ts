@@ -17,8 +17,12 @@ export interface BatchSpec {
   imagesPerIdea?: number;
   /** Reference images for image-to-image (public https URLs or base64 data URIs). */
   referenceImages?: string[];
-  /** Fixed first frame for video batches (a Library image): a public https URL or a base64 data URI. Chain batches generate their own still per idea instead. */
+  /** Fixed first frame: a public https URL or a base64 data URI. Video batches animate it; chain batches animate it exactly when `exactStartFrame` is on. */
   firstFrameImage?: string;
+  /** Chain only: animate `firstFrameImage` exactly as uploaded, with no image generation/regeneration leg. Off/absent = old path: generate a still per idea (from referenceImages when attached), then animate that. */
+  exactStartFrame?: boolean;
+  /** Optional locked last frame for video/chain batches. Unsupported providers fail locally; it is never silently dropped. */
+  endFrameImage?: string;
   /**
    * Optional music bed (step 9): one Lyria track per idea, same brief for every
    * item, billed flat per track. Off when absent. Video and chain batches only —
@@ -43,7 +47,7 @@ export const imageCall = (spec: BatchSpec, prompt: string): Call =>
   ({ kind: 'image', prompt, ...imageSize(spec.video.aspect), ...(spec.referenceImages?.length ? { imageUrls: spec.referenceImages } : {}) });
 
 export const videoCall = (spec: BatchSpec, prompt: string, imageUrl?: string): Call =>
-  ({ kind: 'video', prompt, ...spec.video, ...(imageUrl ?? spec.firstFrameImage ? { imageUrl: imageUrl ?? spec.firstFrameImage } : {}) });
+  ({ kind: 'video', prompt, ...spec.video, ...(imageUrl ?? spec.firstFrameImage ? { imageUrl: imageUrl ?? spec.firstFrameImage } : {}), ...(spec.endFrameImage ? { endImageUrl: spec.endFrameImage } : {}) });
 
 /** One Lyria track per idea, on the batch's music brief. */
 export const audioCall = (spec: BatchSpec): Call => ({ kind: 'audio', prompt: spec.audio!.prompt });
@@ -95,12 +99,13 @@ export function estimateBatch(registry: Registry, spec: BatchSpec, strategy: Str
   const a = audioCost(registry, spec, strategy);
   const audioLine = spec.audio ? { perItem: a, total: a * spec.ideas.length, text: `Lyria background music: ${spec.ideas.length} tracks × ${formatUsd(a)} ≈ ${formatUsd(a * spec.ideas.length)}` } : undefined;
   if (spec.kind === 'chain') {
-    // One still + one clip per idea, priced as one unit: the quote is the combined total, and the budget cap is checked against it.
-    const image = registry.pick(imageCall(spec, probe), strategy).cost;
+    // Exact start frame: no still is generated, so no image leg is priced (and no image provider is needed).
+    // Otherwise one still + one clip per idea, priced as one unit: the quote is the combined total, and the budget cap is checked against it.
+    const image = spec.exactStartFrame ? 0 : registry.pick(imageCall(spec, probe), strategy).cost;
     const video = pickVideo(registry, spec, strategy);
     const perItem = image + video + t + a;
     const total = perItem * spec.ideas.length;
-    const noun = spec.noun ?? 'image+video pair';
+    const noun = spec.noun ?? (spec.exactStartFrame ? 'clip' : 'image+video pair');
     return { perItem, total, text: `${spec.ideas.length} ${noun} × ${formatUsd(perItem)} ≈ ${formatUsd(total)}`, ...(audioLine ? { audio: audioLine } : {}) };
   }
   const v = pickMedia(registry, spec, strategy);
@@ -167,6 +172,14 @@ export async function runBatch(queue: JobQueue, spec: BatchSpec, signal?: AbortS
             return [{ ...first, ok: true as const, audioError: (e as Error).message }, ...rows.slice(1)];
           }
         };
+        if (spec.kind === 'chain' && spec.exactStartFrame) {
+          // True image-to-video: the uploaded image is the start frame byte-for-byte.
+          // No image provider is called, so the character cannot drift through a regenerated still.
+          if (!spec.firstFrameImage) throw new Error('Use exact start frame is on, but no start frame image was uploaded.');
+          const video = await queue.run(`video-${i}`, videoCall(spec, prompt, spec.firstFrameImage), signal);
+          spent += video.cost;
+          return addAudio([{ idea, ok: true as const, video, prompt }]);
+        }
         if (spec.kind === 'chain') {
           // An idea fails as a unit when its still fails: the video leg cannot run without a first frame,
           // so no video request is sent for it — the same rule as step 1's N-images batches.

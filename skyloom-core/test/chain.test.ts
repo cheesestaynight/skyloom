@@ -96,3 +96,31 @@ describe('validateFirstFrameImage', () => {
     expect(validateFirstFrameImage(big)).toMatch(/at most 8 MB/);
   });
 });
+
+describe('exact start frame + locked end frame', () => {
+  const start = 'data:image/png;base64,START';
+  const end = 'data:image/png;base64,END';
+  it('exact chain never calls an image provider and passes start+end unchanged', async () => {
+    const img = mockProvider({ id: 'img', kinds: ['image'], costPerCall: usd(0.04) });
+    const vid = mockProvider({ id: 'vid', kinds: ['video'], costPerCall: usd(0.4) });
+    const seen: Call[] = [];
+    const orig = vid.run.bind(vid);
+    vid.run = async (c, s) => { seen.push(c); return orig(c, s); };
+    const registry = new Registry().register(img).register(vid);
+    const e = estimateBatch(registry, { ...spec, ideas: ['x'], exactStartFrame: true, firstFrameImage: start, endFrameImage: end });
+    expect(e.perItem).toBe(usd(0.4)); // clip only, no still leg
+    const queue = new JobQueue({ registry, budget: new Budget(usd(10)), sleep: async () => {} });
+    const r = await runBatch(queue, { ...spec, ideas: ['x'], exactStartFrame: true, firstFrameImage: start, endFrameImage: end });
+    expect(r.items[0]).toMatchObject({ ok: true });
+    expect(img.calls).toBe(0);
+    expect(seen[0]).toMatchObject({ kind: 'video', imageUrl: start, endImageUrl: end });
+  });
+  it('exact chain without a start frame fails the item and sends no video request', async () => {
+    const vid = mockProvider({ id: 'vid', kinds: ['video'], costPerCall: usd(0.4) });
+    const registry = new Registry().register(vid);
+    const queue = new JobQueue({ registry, budget: new Budget(usd(10)), sleep: async () => {} });
+    const r = await runBatch(queue, { ...spec, ideas: ['x'], exactStartFrame: true });
+    expect(r.items[0]).toMatchObject({ ok: false, error: expect.stringContaining('no start frame') });
+    expect(vid.calls).toBe(0);
+  });
+});

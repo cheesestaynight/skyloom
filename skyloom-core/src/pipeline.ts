@@ -15,7 +15,7 @@ export interface BatchSpec {
   expandWithText?: boolean;
   /** Images made per idea (image batches only). Default 1, max 10. */
   imagesPerIdea?: number;
-  /** Reference images for image-to-image (public https URLs or base64 data URIs). */
+  /** Reference images: image-to-image for image/chain-regenerate batches, reference-to-video (@Image1, ...) for plain video batches. */
   referenceImages?: string[];
   /** Fixed first frame: a public https URL or a base64 data URI. Video batches animate it; chain batches animate it exactly when `exactStartFrame` is on. */
   firstFrameImage?: string;
@@ -47,7 +47,7 @@ export const imageCall = (spec: BatchSpec, prompt: string): Call =>
   ({ kind: 'image', prompt, ...imageSize(spec.video.aspect), ...(spec.referenceImages?.length ? { imageUrls: spec.referenceImages } : {}) });
 
 export const videoCall = (spec: BatchSpec, prompt: string, imageUrl?: string): Call =>
-  ({ kind: 'video', prompt, ...spec.video, ...(imageUrl ?? spec.firstFrameImage ? { imageUrl: imageUrl ?? spec.firstFrameImage } : {}), ...(spec.endFrameImage ? { endImageUrl: spec.endFrameImage } : {}) });
+  ({ kind: 'video', prompt, ...spec.video, ...(imageUrl ?? spec.firstFrameImage ? { imageUrl: imageUrl ?? spec.firstFrameImage } : {}), ...(spec.endFrameImage ? { endImageUrl: spec.endFrameImage } : {}), ...(spec.kind !== 'chain' && spec.kind !== 'image' && spec.referenceImages?.length ? { referenceImageUrls: [...spec.referenceImages] } : {}) });
 
 /** One Lyria track per idea, on the batch's music brief. */
 export const audioCall = (spec: BatchSpec): Call => ({ kind: 'audio', prompt: spec.audio!.prompt });

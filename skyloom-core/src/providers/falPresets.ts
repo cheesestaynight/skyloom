@@ -49,6 +49,8 @@ export interface FalPreset {
   endImageRequired?: boolean;
   /** Send an `aspect_ratio` field. Default true; Kling I2V has no such parameter (the aspect comes from the image). */
   aspectRatio?: boolean;
+  /** Reference-to-video endpoint: takes `reference_image_urls` (named @Image1, @Image2, ... in the prompt), needs at least one, and takes no first frame. Absent = reference images unsupported. */
+  referenceImages?: boolean;
   source: string;
 }
 
@@ -144,6 +146,39 @@ export const FAL_PRESETS: readonly FalPreset[] = [
     imageField: 'first_frame_url', endImageField: 'last_frame_url', endImageRequired: true,
     source: 'https://fal.ai/models/fal-ai/veo3.1/first-last-frame-to-video/api',
   },
+  {
+    id: 'muse-video-2', label: 'Muse Video 2.0', model: 'meta/muse-video-2/text-to-video',
+    // fal OpenAPI checked 2026-12-30: prompt (max 32000), duration 4-30 whole seconds (number),
+    // resolution 720p only, aspect 16:9/9:16/1:1/4:3/3:4/21:9 (app offers the first three), audio included.
+    // Price $0.08/s standard; fal runs 50% off ($0.04/s) until midnight PT Jan 1 2027.
+    // Quotes use the standard rate so caps stay safe after the promo ends.
+    seconds: [4, 30], durationType: 'number', resolution: true, maxPrompt: 32000,
+    fields: {}, usdPerSecond: { default: 0.08 }, priceAssumes: {},
+    aspects: ['16:9', '9:16', '1:1'], resolutions: ['720p'], textToVideoOnly: true,
+    source: 'https://fal.ai/models/meta/muse-video-2/text-to-video/api',
+  },
+  {
+    id: 'muse-video-2-i2v', label: 'Muse Video 2.0 (image-to-video)', model: 'meta/muse-video-2/image-to-video',
+    // fal OpenAPI checked 2026-12-30: prompt (max 31964) + required image_url first frame (exact uploaded
+    // image, no regeneration), duration 4-30 whole seconds (number), resolution 720p only, optional
+    // aspect_ratio. No end-frame field: a locked end frame is blocked, never dropped.
+    // Price $0.08/s standard ($0.04/s promo until midnight PT Jan 1 2027); quotes use standard.
+    seconds: [4, 30], durationType: 'number', resolution: true, maxPrompt: 31964,
+    fields: {}, usdPerSecond: { default: 0.08 }, priceAssumes: {},
+    aspects: ['16:9', '9:16', '1:1'], resolutions: ['720p'], imageToVideoOnly: true,
+    source: 'https://fal.ai/models/meta/muse-video-2/image-to-video/api',
+  },
+  {
+    id: 'muse-video-2-reference', label: 'Muse Video 2.0 (reference-to-video)', model: 'meta/muse-video-2/reference-to-video',
+    // fal OpenAPI checked 2026-12-30: prompt (max 32000, name inputs @Image1, @Image2, ...) +
+    // reference_image_urls up to 20 (Skyloom cap 14) + optional reference_audio_urls (not wired),
+    // duration 4-30 whole seconds (number), resolution 720p only. No first/end frame field.
+    // Price $0.08/s standard ($0.04/s promo until midnight PT Jan 1 2027); quotes use standard.
+    seconds: [4, 30], durationType: 'number', resolution: true, maxPrompt: 32000,
+    fields: {}, usdPerSecond: { default: 0.08 }, priceAssumes: {},
+    aspects: ['16:9', '9:16', '1:1'], resolutions: ['720p'], referenceImages: true,
+    source: 'https://fal.ai/models/meta/muse-video-2/reference-to-video/api',
+  },
 ];
 
 export const falPreset = (id: string): FalPreset | undefined => FAL_PRESETS.find((p) => p.id === id);
@@ -179,6 +214,10 @@ export function presetUnservable(p: FalPreset, c: VideoCall): string | undefined
     return `${p.label} accepts ${p.seconds[0]} to ${p.seconds[1]} whole seconds, got ${d}.`;
   }
   if (p.textToVideoOnly && c.imageUrl) return `${p.label} is text-to-video only; it does not accept a first frame.`;
+  if (c.referenceImageUrls?.length && !p.referenceImages) return `${p.label} does not support reference images; none of the ${c.referenceImageUrls.length} attached image(s) would be used. Choose Muse Video 2.0 (reference-to-video), or remove the reference images.`;
+  if (c.referenceImageUrls && c.referenceImageUrls.length > 20) return `${p.label} accepts at most 20 reference images, got ${c.referenceImageUrls.length}.`;
+  if (p.referenceImages && !c.referenceImageUrls?.length) return `${p.label} is reference-to-video; it needs at least one reference image (named @Image1, @Image2, ... in the prompt).`;
+  if (p.referenceImages && c.imageUrl) return `${p.label} takes reference images, not a first frame. Attach the image as a reference (@Image1), or use Muse Video 2.0 (image-to-video) for an exact start frame.`;
   if (c.endImageUrl && !p.endImageField) return `${p.label} does not support a locked end frame. Choose Kling image-to-video or Veo First + Last Frame, or remove the end frame.`;
   if (p.endImageRequired && !c.endImageUrl) return `${p.label} needs both a first frame and a locked end frame.`;
   if (p.imageToVideoOnly && !c.imageUrl) return `${p.label} is image-to-video only; it needs a first frame.`;
@@ -200,5 +239,6 @@ export function presetInput(p: FalPreset, c: VideoCall): Record<string, unknown>
     ...(p.resolution ? { resolution: c.resolution } : {}),
     ...(c.imageUrl ? { [p.imageField ?? 'image_url']: c.imageUrl } : {}),
     ...(c.endImageUrl && p.endImageField ? { [p.endImageField]: c.endImageUrl } : {}),
+    ...(c.referenceImageUrls?.length && p.referenceImages ? { reference_image_urls: [...c.referenceImageUrls] } : {}),
   };
 }
